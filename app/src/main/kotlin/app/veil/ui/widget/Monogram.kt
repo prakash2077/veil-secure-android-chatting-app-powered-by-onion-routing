@@ -1,50 +1,38 @@
 package app.veil.ui.widget
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.veil.ui.art.ArtworkView
+import app.veil.ui.art.CrewPortrait
+import app.veil.ui.art.GogglePortrait
+import app.veil.ui.art.MaskPortrait
+import app.veil.ui.art.UnknownPortrait
 
-/** Letter-tile palette mirroring Messages' monogram colors. */
-private val TileColors = listOf(
-    Color(0xFFB23D2E),
-    Color(0xFFB26A00),
-    Color(0xFF7A6A00),
-    Color(0xFF2E7D4F),
-    Color(0xFF1F6B7D),
-    Color(0xFF3A5BB2),
-    Color(0xFF7A4BA3)
-)
+enum class PortraitKind { Person, Group, Unverified }
 
+/**
+ * Illustrated avatar. A person keeps the same mask for as long as they keep their name; groups and
+ * unverified contacts have their own drawing. Decorative, because the name is always beside it.
+ */
 @Composable
-fun Monogram(
+fun Portrait(
     name: String,
     modifier: Modifier = Modifier,
-    size: Dp = 52.dp
+    size: Dp = 56.dp,
+    kind: PortraitKind = PortraitKind.Person
 ) {
-    val trimmed = name.trim()
-    val initial = (trimmed.firstOrNull()?.uppercaseChar() ?: '#').toString()
-    val index = ((trimmed.hashCode() % TileColors.size) + TileColors.size) % TileColors.size
-    Box(
-        // Decorative: the name is always rendered beside it, so the letter is not announced twice.
-        modifier = modifier.clearAndSetSemantics { }.size(size).background(TileColors[index], CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = initial,
-            color = Color.White,
-            fontSize = (size.value * 0.42f).sp,
-            fontWeight = FontWeight.SemiBold
-        )
+    val art = when (kind) {
+        PortraitKind.Group -> CrewPortrait
+        PortraitKind.Unverified -> UnknownPortrait
+        PortraitKind.Person -> if (name.trim().hashCode() % 2 == 0) MaskPortrait else GogglePortrait
     }
+    ArtworkView(
+        art,
+        modifier.size(size).clip(CutCornerShape(topStart = size / 6, bottomEnd = size / 6))
+    )
 }

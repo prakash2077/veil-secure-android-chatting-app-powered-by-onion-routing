@@ -74,6 +74,23 @@ The database updates replay counters and message state transactionally. Outgoing
 - MIME sniffing, size limits, image pixel limits, and video duration limits are enforced.
 - Pending and total encrypted-media quotas bound metadata-only and partial-transfer abuse.
 - Video decrypts on demand without a plaintext cache file.
+- Photos the recipient would refuse (too large, or HEIC/AVIF) are re-encoded in memory; no plaintext
+  copy is written.
+
+### Self-update
+
+This adds a trust boundary: whoever holds the app signing key and can publish releases decides what
+code runs on the device.
+
+- Release checks and downloads travel only through Tor, over HTTPS with host-name verification, with
+  a generic user agent and no identifiers. GitHub sees a Tor exit fetching this repository's release.
+- The manifest is not trusted for authenticity. An APK is installed only if its package name matches,
+  its version code is higher, and its signing certificates equal the running app's; Android enforces
+  the signature again at install time.
+- A hostile or compromised repository can withhold updates, but cannot install unsigned code or
+  downgrade. A stolen signing key together with release access can ship malicious code, which
+  installs without a prompt once the user has allowed Veil to install apps.
+- Users can turn automatic updates off in Settings → About.
 
 ### At-rest protection
 
@@ -106,7 +123,8 @@ Identity, chats, reactions, and history persist until explicit deletion, Android
 5. **Traffic analysis.** Tor reduces routing visibility but does not guarantee anonymity against a global observer or application-level timing analysis.
 6. **Compromised endpoint.** Malware, root, a malicious keyboard, screen capture outside Android's screenshot controls, or an unlocked seized device are outside the first-version threat model.
 7. **Keystore availability.** The database key is not user-authentication-bound so background messaging can continue while locked. This favors availability over unlocked-device seizure resistance.
-8. **Media metadata.** File names are not preserved as plaintext, but MIME type, dimensions, duration, size, and timing remain visible to participants and may be visible to network observers as traffic characteristics.
+8. **Media metadata.** Photos and videos that need no conversion are sent byte for byte, including
+   embedded EXIF data such as capture location. File names are not preserved as plaintext, but MIME type, dimensions, duration, size, and timing remain visible to participants and may be visible to network observers as traffic characteristics.
 9. **Invite link exposure.** The share link contains everything needed to pair. Any app that reads the clipboard, and any channel used to deliver it, can capture it before the intended recipient. Single-use consumption and 24-hour expiry bound but do not eliminate this; screenshots are blocked inside Veil but not in the receiving app.
 10. **No security guarantee.** Independent review and device testing reduce risk but cannot prove the absence of defects.
 

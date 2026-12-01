@@ -43,7 +43,12 @@ import app.veil.data.Appearance
 import app.veil.ui.ChatViewModel
 import app.veil.ui.Screen
 import app.veil.ui.SettingsSection
-import app.veil.ui.widget.Monogram
+import app.veil.ui.widget.Portrait
+import app.veil.ui.widget.UpdatePanel
+import app.veil.update.UpdateState
+import app.veil.ui.art.ArtworkView
+import app.veil.ui.art.ProfileArt
+import androidx.compose.foundation.layout.widthIn
 import app.veil.ui.widget.ScreenTopBar
 
 @Composable
@@ -56,7 +61,7 @@ fun SettingsScreen(section: SettingsSection, viewModel: ChatViewModel) {
             SettingsSection.Notifications -> SettingsNotifications(viewModel)
             SettingsSection.Appearance -> SettingsAppearance(viewModel)
             SettingsSection.Privacy -> SettingsPrivacy(viewModel)
-            SettingsSection.About -> SettingsAbout()
+            SettingsSection.About -> SettingsAbout(viewModel)
         }
     }
 }
@@ -226,6 +231,15 @@ private fun SettingsRoot(viewModel: ChatViewModel) {
     val status by viewModel.status.collectAsStateWithLifecycle()
     val appearance by viewModel.appearanceFlow.collectAsStateWithLifecycle()
 
+    ArtworkView(
+        ProfileArt,
+        Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(bottom = 8.dp),
+        description = "Your profile: ${identity?.displayName.orEmpty()}, ${connectionSummary(status.tor)}",
+        labels = mapOf(
+            "[YOUR NAME]" to identity?.displayName.orEmpty().take(15),
+            "TOR CONNECTED" to connectionSummary(status.tor).uppercase().take(16)
+        )
+    )
     SettingsNavRow("Profile", identity?.displayName ?: "No identity") {
         viewModel.navigate(Screen.Settings(SettingsSection.Profile))
     }
@@ -269,7 +283,7 @@ private fun SettingsProfile(viewModel: ChatViewModel) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Monogram(name.ifBlank { "Veil" })
+        Portrait(name.ifBlank { "Veil" })
         Column {
             Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
@@ -398,7 +412,7 @@ private fun SettingsAppearance(viewModel: ChatViewModel) {
             onClick = { viewModel.setAppearance(option) }
         )
     }
-    SettingsNote("System default follows the device dark-mode setting.")
+    SettingsNote("Dark is Veil’s own look. System default follows the device dark-mode setting.")
 }
 
 @Composable
@@ -428,10 +442,35 @@ private fun SettingsPrivacy(viewModel: ChatViewModel) {
 }
 
 @Composable
-private fun SettingsAbout() {
+private fun SettingsAbout(viewModel: ChatViewModel) {
+    val autoUpdate by viewModel.autoUpdateFlow.collectAsStateWithLifecycle()
+    val update by viewModel.updateState.collectAsStateWithLifecycle()
+
     SettingsInfoRow("App", "Veil")
     SettingsInfoRow("Version", BuildConfig.VERSION_NAME)
     SettingsInfoRow("Build type", BuildConfig.BUILD_TYPE)
+
+    SettingsSectionLabel("Updates")
+    SettingsSwitchRow(
+        title = "Automatic updates",
+        summary = "Check every six hours over Tor, download, and install while Veil is closed",
+        checked = autoUpdate,
+        onCheckedChange = viewModel::setAutoUpdate
+    )
+    SettingsNavRow(
+        "Check for updates",
+        when (val state = update) {
+            UpdateState.Idle -> "Releases from ${BuildConfig.UPDATE_REPOSITORY.substringBefore('/')} on GitHub"
+            UpdateState.Checking -> "Checking…"
+            UpdateState.UpToDate -> "You have the latest version"
+            is UpdateState.Downloading -> "Downloading ${state.versionName}"
+            is UpdateState.Ready -> "${state.versionName} is ready to install"
+            is UpdateState.Installing -> "Installing ${state.versionName}"
+            is UpdateState.Failed -> state.reason
+        }
+    ) { viewModel.checkForUpdate() }
+    UpdatePanel(viewModel)
+
     SettingsNote(
         "Account-free messaging over Tor v3 onion services with Signal Protocol encryption. " +
             "Each device hosts its own onion service; there is no central provider."

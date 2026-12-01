@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,7 +127,8 @@ class MessengerEngine(
         if (status.value.running) return
         if (!scope.isActive) scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         identity.requireIdentity()
-        media.cleanupStaleTransfers()
+        // Nothing can still be in flight on a connection that does not exist yet.
+        media.failUnfinished()
         cleanupExpiredInvites()
         status.value = EngineStatus(
             running = true,
@@ -343,7 +345,42 @@ class MessengerEngine(
         sent
     }
 
+    /** Attachments move one at a time; the receiver abandons an older one when a newer starts. */
+    private val mediaMutex = Mutex()
+    private val transferState = MutableStateFlow<Map<String, Float>>(emptyMap())
+    /** Share of each outgoing attachment, by message id, that has been written to the connection. */
+    val transfers: StateFlow<Map<String, Float>> = transferState.asStateFlow()
+
+    private fun progress(messageId: String, value: Float?) = transferState.update {
+        if (value == null) it - messageId else it + (messageId to value)
+    }
+
     suspend fun sendMedia(contactId: String, uri: Uri, caption: String): Boolean = withContext(Dispatchers.IO) {
+        mediaMutex.withLock {
+            var messageId: String? = null
+            try {
+                transferDirect(contactId, uri, caption) { messageId = it }
+            } catch (error: Exception) {
+                // Whatever interrupted it, the bubble must not go on claiming it was sent.
+                messageId?.let(::failMedia)
+                throw error
+            } finally {
+                messageId?.let { progress(it, null) }
+            }
+        }
+    }
+
+    private fun failMedia(messageId: String) {
+        messages.markFailed(messageId)
+        media.attachmentForMessage(messageId)?.let { media.markFailed(it.id) }
+    }
+
+    private suspend fun transferDirect(
+        contactId: String,
+        uri: Uri,
+        caption: String,
+        started: (String) -> Unit
+    ): Boolean {
         val contact = contacts.require(contactId)
         require(contact.verified && transport.isConnected(contactId)) { "Contact is offline" }
         val prepared = attachmentSender.prepare(
@@ -357,10 +394,12 @@ class MessengerEngine(
             val counter = messages.nextOutgoingCounter(localId, wireId)
             messages.insertOutgoing(prepared.meta.conversationId, localId, caption, counter, messageId, allowBlank = true)
             media.attachToMessage(messageId, prepared.meta.attachmentId)
+            started(messageId)
+            progress(messageId, 0f)
             scope.send(contactId, Envelope.TYPE_MEDIA_META, metaPayload, messageId, counter)
         }
         if (!metaSent) {
-            messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return@withContext false
+            messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return false
         }
         val reader = MediaChunkReader(prepared)
         try {
@@ -370,8 +409,9 @@ class MessengerEngine(
                         contactId, Envelope.TYPE_MEDIA_CHUNK,
                         Signing.payload(payload, MediaChunkPayload.serializer())
                     )) {
-                    messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return@withContext false
+                    messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return false
                 }
+                progress(messageId, (index + 1f) / reader.chunkCount)
             }
         } finally {
             reader.close()
@@ -382,7 +422,7 @@ class MessengerEngine(
             Signing.payload(complete, MediaCompletePayload.serializer())
         )
         if (!sent) { messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId) }
-        sent
+        return sent
     }
 
     suspend fun createGroup(name: String, contactIds: List<String>) = withContext(Dispatchers.IO) {
@@ -417,6 +457,25 @@ class MessengerEngine(
     }
 
     suspend fun sendGroupMedia(groupId: String, uri: Uri, caption: String): Boolean = withContext(Dispatchers.IO) {
+        mediaMutex.withLock {
+            var messageId: String? = null
+            try {
+                transferGroup(groupId, uri, caption) { messageId = it }
+            } catch (error: Exception) {
+                messageId?.let(::failMedia)
+                throw error
+            } finally {
+                messageId?.let { progress(it, null) }
+            }
+        }
+    }
+
+    private suspend fun transferGroup(
+        groupId: String,
+        uri: Uri,
+        caption: String,
+        started: (String) -> Unit
+    ): Boolean {
         val group = groups.require(groupId)
         require(group.state == GroupRecord.ACTIVE)
         val prepared = attachmentSender.prepare(uri, groupId, caption, identity.requireIdentity().userId)
@@ -426,8 +485,10 @@ class MessengerEngine(
             Signing.payload(prepared.meta, MediaMetaPayload.serializer()), messageId, expectAck = true)
         messages.insertOutgoing(groupId, localId, caption, metaResult.counter, messageId, allowBlank = true)
         media.attachToMessage(messageId, prepared.meta.attachmentId)
+        started(messageId)
+        progress(messageId, 0f)
         if (!metaResult.delivered) {
-            messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return@withContext false
+            messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return false
         }
         val reader = MediaChunkReader(prepared)
         try {
@@ -435,14 +496,15 @@ class MessengerEngine(
                 val payload = MediaChunkPayload(prepared.meta.attachmentId, index, Encoding.base64Url(reader.read(index)))
                 if (!groupHandler.send(groupId, GroupPlaintext.TYPE_GROUP_MEDIA_CHUNK,
                         Signing.payload(payload, MediaChunkPayload.serializer()), expectAck = false).delivered) {
-                    messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return@withContext false
+                    messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId); return false
                 }
+                progress(messageId, (index + 1f) / reader.chunkCount)
             }
         } finally { reader.close() }
         val sent = groupHandler.send(groupId, GroupPlaintext.TYPE_GROUP_MEDIA_COMPLETE,
             Signing.payload(MediaCompletePayload(prepared.meta.attachmentId), MediaCompletePayload.serializer()), expectAck = true).delivered
         if (!sent) { messages.markFailed(messageId); media.markFailed(prepared.meta.attachmentId) }
-        sent
+        return sent
     }
 
     suspend fun leaveGroup(groupId: String): Boolean = withContext(Dispatchers.IO) {

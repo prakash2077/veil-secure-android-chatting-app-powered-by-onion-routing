@@ -35,6 +35,9 @@ Logcat tags are `Veil/<category>`:
 - Tor start failures are reported once, with the most specific message the library broadcast. A
   later generic "Tor could not start!" never overwrites the detailed reason.
 
+The `update` category (`Veil-update`) records release checks, the version found, the start of an
+installation and why any step failed. It never records download URLs after redirects.
+
 ## Capturing
 
 ```bash

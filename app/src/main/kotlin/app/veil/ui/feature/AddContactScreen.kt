@@ -9,9 +9,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.Role
+import app.veil.ui.art.ArtworkView
+import app.veil.ui.art.ScannerArt
+import app.veil.ui.widget.HudButton
+import app.veil.ui.widget.HudOutlineButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,6 +39,7 @@ import app.veil.ui.widget.ScreenTopBar
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddContactScreen(viewModel: ChatViewModel) {
     var pasted by remember { mutableStateOf("") }
@@ -53,6 +62,16 @@ fun AddContactScreen(viewModel: ChatViewModel) {
         if (!text.isNullOrEmpty()) pasted = text.take(32 * 1024)
     }
 
+    fun scan() {
+        scanner.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(com.google.zxing.BarcodeFormat.QR_CODE.name)
+                .setPrompt("Scan a Veil invite")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar("Add a contact", onBack = viewModel::goBack)
         Column(
@@ -63,21 +82,18 @@ fun AddContactScreen(viewModel: ChatViewModel) {
                 "Ask your contact for a Veil invite, then paste it here. Never accept one from a " +
                     "source you do not trust: the link is what grants access."
             )
-            Button(onClick = ::pasteFromClipboard, modifier = Modifier.fillMaxWidth()) {
-                Text("Paste invite from clipboard")
+            if (!WindowInsets.isImeVisible) {
+                ArtworkView(
+                    ScannerArt,
+                    Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = "Scan invite QR") { scan() },
+                    description = "Scan invite QR"
+                )
             }
-            OutlinedButton(
-                onClick = {
-                    scanner.launch(
-                        ScanOptions()
-                            .setDesiredBarcodeFormats(com.google.zxing.BarcodeFormat.QR_CODE.name)
-                            .setPrompt("Scan a Veil invite")
-                            .setBeepEnabled(false)
-                            .setOrientationLocked(false)
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Scan invite QR") }
+            HudButton("Paste invite from clipboard", ::pasteFromClipboard, Modifier.fillMaxWidth())
+            HudOutlineButton("Scan invite QR", ::scan, Modifier.fillMaxWidth())
 
             // Capped to three lines: the field scrolls internally instead of pushing the actions
             // off the screen, which is what a multi-thousand-character paste used to do.
@@ -125,15 +141,16 @@ fun AddContactScreen(viewModel: ChatViewModel) {
 
         // Actions stay pinned so they are reachable whatever the pasted text does to the layout.
         Row(
-            Modifier.fillMaxWidth().padding(20.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Button(
-                onClick = { viewModel.importInvite(pasted) },
-                enabled = pasted.isNotBlank() && !busy,
-                modifier = Modifier.weight(1f)
-            ) { Text("Connect") }
+            HudButton(
+                "Connect",
+                { viewModel.importInvite(pasted) },
+                Modifier.weight(1f),
+                enabled = pasted.isNotBlank() && !busy
+            )
             TextButton(onClick = { pasted = "" }, enabled = pasted.isNotEmpty()) { Text("Clear") }
         }
     }

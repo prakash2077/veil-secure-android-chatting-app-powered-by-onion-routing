@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import app.veil.ui.widget.HudButton
+import app.veil.ui.widget.HudOutlineButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +56,10 @@ fun InviteScreen(viewModel: ChatViewModel) {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            app.veil.ui.art.ArtworkView(
+                app.veil.ui.art.VaultArt,
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+            )
             // The link is long, so the actions come first: on a phone the buttons would otherwise
             // sit below the fold and look missing.
             if (link == null) {
@@ -75,9 +80,7 @@ fun InviteScreen(viewModel: ChatViewModel) {
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.error
                     )
-                    Button(onClick = viewModel::createInvite, modifier = Modifier.fillMaxWidth()) {
-                        Text("Try again")
-                    }
+                    HudButton("Try again", viewModel::createInvite, Modifier.fillMaxWidth())
                 }
             } else {
                 Text(
@@ -94,8 +97,9 @@ fun InviteScreen(viewModel: ChatViewModel) {
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Button(
-                    onClick = {
+                HudButton(
+                    "Share invite link",
+                    {
                         link?.let { value ->
                             val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -107,11 +111,12 @@ fun InviteScreen(viewModel: ChatViewModel) {
                             )
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Share invite link") }
+                    Modifier.fillMaxWidth()
+                )
 
-                OutlinedButton(
-                    onClick = {
+                HudOutlineButton(
+                    "Copy invite link",
+                    {
                         link?.let { value ->
                             val clip = ClipData.newPlainText("Veil invite", value)
                             if (Build.VERSION.SDK_INT >= 33) {
@@ -124,8 +129,8 @@ fun InviteScreen(viewModel: ChatViewModel) {
                             viewModel.reportCopied()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Copy invite link") }
+                    Modifier.fillMaxWidth()
+                )
             }
 
             Text(

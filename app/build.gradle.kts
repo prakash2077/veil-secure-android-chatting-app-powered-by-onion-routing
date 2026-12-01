@@ -16,8 +16,13 @@ android {
         applicationId = "app.veil"
         minSdk = 31
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.0"
+        versionCode = 9
+        versionName = "0.4.0"
+
+        // The GitHub repository whose latest release the app updates itself from.
+        val updateRepository = providers.gradleProperty("veil.updateRepository")
+            .getOrElse("prakash2077/veil-secure-android-chatting-app-powered-by-onion-routing")
+        buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

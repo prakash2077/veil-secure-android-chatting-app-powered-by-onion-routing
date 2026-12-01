@@ -1,16 +1,19 @@
 package app.veil.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import app.veil.crypto.MediaCrypto
 import app.veil.crypto.VeilCrypto
+import app.veil.log.VeilLog
 import app.veil.protocol.Encoding
 import app.veil.protocol.Limits
 import app.veil.protocol.MediaMetaPayload
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -21,72 +24,60 @@ class MediaSender(
     private val repository: MediaRepository,
     private val directory: File
 ) {
+    /** What will actually be sent: the picked file, or a converted copy held only in memory. */
+    private class Source(
+        val mime: String,
+        val size: Long,
+        val width: Int,
+        val height: Int,
+        val durationMillis: Long,
+        val open: () -> InputStream
+    )
+
     fun prepare(uri: Uri, conversationId: String, caption: String, senderId: String): PreparedMedia {
-        val resolver = context.contentResolver
-        val declaredMime = resolver.getType(uri)?.lowercase() ?: throw IllegalArgumentException("Unknown media type")
-        require(declaredMime in MediaRepository.SUPPORTED_MIME_TYPES) { "Unsupported media type" }
-        val size = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-            ?: throw IllegalArgumentException("Cannot read media")
-        require(size in 1..Limits.MAX_MEDIA_BYTES) { "Media is too large" }
-        if (declaredMime.startsWith("image/")) require(size <= Limits.MAX_IMAGE_BYTES) { "Image is too large" }
-
-        val sniffed = resolver.openInputStream(uri)?.use { input ->
-            val header = ByteArray(16)
-            val read = input.read(header)
-            header.copyOf(read.coerceAtLeast(0))
-        } ?: throw IllegalArgumentException("Cannot read media")
-        val mime = sniffMime(sniffed) ?: throw IllegalArgumentException("Media content does not match a supported type")
-        require(mime == declaredMime || (declaredMime == "video/quicktime" && mime == "video/mp4") ||
-            (declaredMime == "image/jpg" && mime == "image/jpeg")) { "Media MIME mismatch" }
-
-        val dimensions = if (mime.startsWith("image/")) imageDimensions(uri) else videoDimensions(uri, mime)
-        if (mime.startsWith("image/")) {
-            require(dimensions.first in 1..Limits.MAX_IMAGE_DIMENSION && dimensions.second in 1..Limits.MAX_IMAGE_DIMENSION)
-            require(dimensions.first.toLong() * dimensions.second <= Limits.MAX_IMAGE_PIXELS) { "Image resolution is too large" }
-        }
-
+        val source = inspect(uri)
         val attachmentId = AttachmentRecord.newId()
         val key = VeilCrypto.randomBytes(32)
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
-        resolver.openInputStream(uri)?.use { input ->
+        source.open().use { input ->
             while (true) {
                 val chunk = input.readUpTo(Limits.MEDIA_CHUNK_BYTES) ?: break
                 total += chunk.size
-                require(total <= size)
+                require(total <= source.size) { "The file changed while it was being read" }
                 digest.update(chunk)
             }
-        } ?: throw IllegalArgumentException("Cannot read media")
-        require(total == size)
+        }
+        require(total == source.size) { "The file changed while it was being read" }
+        val hash = digest.digest()
 
         val meta = MediaMetaPayload(
             attachmentId = attachmentId,
             conversationId = conversationId,
-            mimeType = mime,
-            size = size,
-            sha256 = Encoding.base64Url(digest.digest()),
+            mimeType = source.mime,
+            size = source.size,
+            sha256 = Encoding.base64Url(hash),
             mediaKey = Encoding.base64Url(key),
-            width = dimensions.first,
-            height = dimensions.second,
-            durationMillis = if (mime.startsWith("video/")) dimensions.third else 0L,
+            width = source.width,
+            height = source.height,
+            durationMillis = source.durationMillis,
             caption = caption
         )
         val record = repository.createOutgoing(meta, key, senderId)
         val file = File(directory, record.fileName)
         try {
             RandomAccessFile(file, "rw").use { access ->
-                access.setLength(MediaCrypto.HEADER_SIZE)
+                MediaCrypto.beginFile(access)
                 var index = 0
-                resolver.openInputStream(uri)?.use { input ->
+                source.open().use { input ->
                     while (true) {
                         val plaintext = input.readUpTo(Limits.MEDIA_CHUNK_BYTES) ?: break
-                        val encrypted = MediaCrypto.encryptChunk(plaintext, key, attachmentId, index, Encoding.decodeBase64Url(meta.sha256))
-                        access.writeInt(index)
-                        access.write(encrypted)
+                        val encrypted = MediaCrypto.encryptChunk(plaintext, key, attachmentId, index, hash)
+                        MediaCrypto.writeStoredChunk(access, index, encrypted)
                         index++
                     }
-                } ?: throw IllegalArgumentException("Cannot read media")
-                MediaCrypto.patchHeader(access, Limits.MEDIA_CHUNK_BYTES, size, Encoding.decodeBase64Url(meta.sha256))
+                }
+                MediaCrypto.patchHeader(access, Limits.MEDIA_CHUNK_BYTES, source.size, hash)
                 access.fd.sync()
             }
             repository.markOutgoingReady(attachmentId)
@@ -98,31 +89,117 @@ class MediaSender(
         }
     }
 
-    private fun imageDimensions(uri: Uri): Triple<Int, Int, Long> {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-            ?: throw IllegalArgumentException("Cannot decode image")
-        require(options.outWidth > 0 && options.outHeight > 0) { "Invalid image dimensions" }
-        return Triple(options.outWidth, options.outHeight, 0L)
+    private fun inspect(uri: Uri): Source {
+        val header = openPicked(uri).use { it.readUpTo(16) } ?: throw IllegalArgumentException("That file is empty")
+        // The content decides the type; providers often report a wrong or generic one.
+        var mime = sniffMime(header)
+        val declared = context.contentResolver.getType(uri)?.lowercase()
+        // HEIC and AVIF share the MP4 container, so the brand has to be checked before calling it video.
+        if (mime == "video/mp4" && isStillImage(header)) mime = null
+        if (mime == "video/mp4" && declared == "video/3gpp") mime = "video/3gpp"
+
+        if (mime?.startsWith("video/") == true) {
+            val size = length(uri, Limits.MAX_MEDIA_BYTES)
+            require(size <= Limits.MAX_MEDIA_BYTES) { "Videos can be up to 50 MB" }
+            val (width, height, duration) = videoDimensions(uri)
+            return Source(mime, size, width, height, duration) { openPicked(uri) }
+        }
+
+        require(mime != null || isStillImage(header) || declared?.startsWith("image/") == true) {
+            "Only photos and videos can be sent"
+        }
+        val size = length(uri, Limits.MAX_IMAGE_BYTES)
+        val (width, height) = imageDimensions(uri)
+        val (fitWidth, fitHeight) = ImageFit.within(width, height)
+        val fits = fitWidth == width && fitHeight == height && size <= Limits.MAX_IMAGE_BYTES
+        if (mime != null && fits) return Source(mime, size, width, height, 0L) { openPicked(uri) }
+
+        // Converting a GIF would silently drop its animation.
+        require(mime != "image/gif") { "That GIF is too large to send" }
+        return converted(uri)
     }
 
-    private fun videoDimensions(uri: Uri, mime: String): Triple<Int, Int, Long> {
+    /** Re-encodes a photo the recipient would refuse: too large, or a format such as HEIC. */
+    private fun converted(uri: Uri): Source {
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            val (width, height) = ImageFit.within(info.size.width, info.size.height)
+            decoder.setTargetSize(width, height)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        try {
+            val png = bitmap.hasAlpha()
+            val output = ByteArrayOutputStream()
+            check(
+                bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 90, output)
+            ) { "Could not convert that image" }
+            val bytes = output.toByteArray()
+            require(bytes.size <= Limits.MAX_IMAGE_BYTES) { "Image is too large" }
+            VeilLog.i(VeilLog.ENGINE, "image converted to ${bitmap.width}x${bitmap.height}, ${bytes.size} bytes")
+            return Source(
+                if (png) "image/png" else "image/jpeg", bytes.size.toLong(), bitmap.width, bitmap.height, 0L
+            ) { ByteArrayInputStream(bytes) }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun openPicked(uri: Uri): InputStream =
+        context.contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Cannot read that file")
+
+    /** The provider's length when it knows it; otherwise counted, stopping just past [limit]. */
+    private fun length(uri: Uri, limit: Long): Long {
+        val declared = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        if (declared > 0) return declared
+        var total = 0L
+        openPicked(uri).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (total <= limit) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+            }
+        }
+        require(total > 0) { "That file is empty" }
+        return total
+    }
+
+    private fun imageDimensions(uri: Uri): Pair<Int, Int> {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openPicked(uri).use { BitmapFactory.decodeStream(it, null, options) }
+        require(options.outWidth > 0 && options.outHeight > 0) { "Cannot read that image" }
+        return options.outWidth to options.outHeight
+    }
+
+    private fun videoDimensions(uri: Uri): Triple<Int, Int, Long> {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            require(duration in 1..Limits.MAX_MEDIA_DURATION_MILLIS) { "Video is too long" }
+            fun number(key: Int) = retriever.extractMetadata(key)?.toLongOrNull() ?: 0L
+            var width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt()
+            var height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt()
+            // Phones record portrait video sideways and say so in the rotation tag.
+            if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180L == 90L) {
+                width = height.also { height = width }
+            }
+            val duration = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            require(duration in 1..Limits.MAX_MEDIA_DURATION_MILLIS) { "Videos can be up to 15 minutes" }
+            require(width in 0..Limits.MAX_IMAGE_DIMENSION && height in 0..Limits.MAX_IMAGE_DIMENSION) {
+                "Video resolution is too large"
+            }
             Triple(width, height, duration)
         } finally {
             retriever.release()
         }
     }
 
+    private fun isStillImage(header: ByteArray): Boolean =
+        header.size >= 12 && String(header, 4, 4, Charsets.US_ASCII) == "ftyp" &&
+            String(header, 8, 4, Charsets.US_ASCII) in STILL_BRANDS
+
     private fun sniffMime(header: ByteArray): String? = when {
         header.size >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte() -> "image/jpeg"
-        header.size >= 8 && String(header, 0, 8, Charsets.US_ASCII) == "\u0089PNG\r\n\u001a\n" -> "image/png"
+        // Compared as ISO-8859-1: the first PNG byte is 0x89, which US-ASCII cannot represent.
+        header.size >= 8 && String(header, 0, 8, Charsets.ISO_8859_1) == "\u0089PNG\r\n\u001a\n" -> "image/png"
         header.size >= 6 && String(header, 0, 6, Charsets.US_ASCII) in setOf("GIF87a", "GIF89a") -> "image/gif"
         header.size >= 12 && String(header, 0, 4, Charsets.US_ASCII) == "RIFF" && String(header, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
         header.size >= 12 && String(header, 4, 4, Charsets.US_ASCII) == "ftyp" -> "video/mp4"
@@ -142,4 +219,8 @@ class MediaSender(
     }
 
     data class PreparedMedia(val meta: MediaMetaPayload, val encryptedFile: File, val record: AttachmentRecord)
+
+    private companion object {
+        val STILL_BRANDS = setOf("heic", "heix", "heim", "heis", "mif1", "msf1", "avif", "avis")
+    }
 }

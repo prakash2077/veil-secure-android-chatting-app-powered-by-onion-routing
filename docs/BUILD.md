@@ -196,9 +196,13 @@ Current values:
 
 ```text
 applicationId = app.veil
-versionCode = 8
-versionName = 0.3.0
+versionCode = 9
+versionName = 0.4.0
 ```
+
+`0.4.0` (9) introduces the tactical interface, fixes the keyboard covering inputs, fixes photo and
+video transfer, and adds self-updating. Protocol and database formats are unchanged. Both phones need
+this version for media: earlier builds corrupt outgoing attachments and lose incoming ones.
 
 `versionCode` increases by one for every build that leaves the machine — install, share or release —
 and is never reused. `versionName` is `major.minor.patch`: patch for fixes and copy, minor for
@@ -206,6 +210,23 @@ user-visible behaviour, major for protocol or storage breaks. Confirm the phone 
 (`adb shell dumpsys package app.veil.debug | grep versionName`) before calling a build done. Protocol changes must also update `Limits.PROTOCOL_VERSION` and the relevant signed models; old peers will reject incompatible envelopes.
 
 `0.3.0` (8) fixes pairing, direct messages, media and group delivery. The envelope and frame formats are unchanged, so `Limits.PROTOCOL_VERSION` stays at 1, but older builds cannot pair at all and both phones need this version.
+
+## Publishing an update
+
+Installed apps look for `update-<buildType>.json` on the latest GitHub release of the repository in
+`BuildConfig.UPDATE_REPOSITORY` (override with `-Pveil.updateRepository=owner/name`). The repository
+must be public.
+
+1. Bump `versionCode` and `versionName`, then build.
+2. Run `scripts/make-update.ps1` (add `-Variant release -Apk <signed apk>` for a release build).
+3. Create a GitHub release, attach both files from `dist/`, and mark it as the latest (not a
+   pre-release or draft).
+
+Every update must be signed with the same key as the installed app. A debug build is signed with this
+machine's `~/.android/debug.keystore`; back it up, or an installed debug app can never be updated
+from another machine. Use a dedicated release keystore for anything shared with other people.
+
+The first update needs the user to allow Veil to install apps (a one-time system setting).
 
 ## Troubleshooting
 

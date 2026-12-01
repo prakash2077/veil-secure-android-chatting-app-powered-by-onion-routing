@@ -65,6 +65,18 @@ object MediaCrypto {
         check(Encoding.constantTimeEquals(plaintextHash, expectedDigest)) { "Media digest mismatch" }
     }
 
+    /** Reserves the header of a new attachment file and leaves it ready for the first record. */
+    fun beginFile(file: RandomAccessFile) {
+        file.setLength(HEADER_SIZE)
+        // setLength does not move the pointer when the file grows; records start after the header.
+        file.seek(HEADER_SIZE)
+    }
+
+    fun writeStoredChunk(file: RandomAccessFile, index: Int, encrypted: ByteArray) {
+        file.writeInt(index)
+        file.write(encrypted)
+    }
+
     fun patchHeader(file: RandomAccessFile, chunkSize: Int, totalSize: Long, digest: ByteArray) {
         file.seek(0)
         file.write(MAGIC.toByteArray(Charsets.US_ASCII))

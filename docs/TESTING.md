@@ -10,7 +10,7 @@ Run:
 ./gradlew :app:testDebugUnitTest
 ```
 
-Current suite: 46 tests.
+Current suite: 53 tests.
 
 | Test | Coverage |
 | --- | --- |
@@ -20,7 +20,10 @@ Current suite: 46 tests.
 | `ModelsTest` | Envelope validation, scope validation, emoji sequence validation, every pairing type accepted |
 | `TorTransportTest` | Two real transports over a local SOCKS5 stand-in: frames name their sender, replies use the incoming socket, forged connections cannot take over or cut a route |
 | `GroupKeySealTest` | Identity-signed sender keys with real libsignal: delivery and group decryption, forged signer, wrong context |
-| `MediaRecordTest` | Attachment record layout read sequentially and by index |
+| `MediaRecordTest` | Attachment record layout, written as the sender writes it, read sequentially and by index |
+| `ImageFitTest` | Oversized photos are scaled under the pixel and side limits |
+| `UpdateTest` | HTTP body framing and limits, release manifest validation |
+| `DrawingsTest` | Every illustration's path data parses |
 | `VeilLogTest` | Parser errors never carry their input into the log |
 | `GroupAssociatedDataTest` | Group, epoch, sender, and recipient binding |
 | `InviteLinkTest` | Deflated `veil://invite?d=` round trip, legacy `?data=` decoding, truncated-stream rejection, base64url alphabet, unicode names, malformed-input rejection, case rules, duplicate parameters, realistic invite sizing |
@@ -84,6 +87,15 @@ adb logcat -s 'Veil-tor'
 Delete the file to return to the generated configuration. Release builds ignore it entirely.
 
 ## Current verification record
+
+The following checks passed for `0.4.0` (9) on 2026-12-01:
+
+- 53 JVM unit tests.
+- Android lint with zero errors.
+- Debug, instrumentation and unsigned R8 release APK builds.
+
+`0.4.0` has not been run on a device (none was attached). The new interface, keyboard handling, media
+transfer and self-update are unverified on hardware.
 
 The following checks passed for `0.3.0` (8) on 2026-12-01:
 
@@ -169,6 +181,22 @@ Use test identities and non-sensitive content. Record device model, Android vers
 - [ ] Oversized images, excessive pixel counts, long videos, and unsupported MIME types are rejected.
 - [ ] Partial transfers expire without consuming permanent quota.
 - [ ] Media survives process restart after completion.
+- [ ] A full-resolution camera photo and a HEIC photo send and arrive.
+- [ ] The picture or video appears in both transcripts, with progress while it moves.
+- [ ] Text can be sent while an attachment is transferring.
+
+### Keyboard and layout
+
+- [ ] In chat, onboarding, add contact and new group, the focused field and primary action stay
+      above the keyboard, with gesture and three-button navigation.
+- [ ] A half-written message survives leaving and reopening the chat.
+
+### Self-update
+
+- [ ] With a newer release published, **Settings → About → Check for updates** downloads it over Tor.
+- [ ] The first update asks for the install permission; the next installs with Veil closed.
+- [ ] An APK signed with another key, or with an equal version code, is rejected.
+- [ ] An interrupted download resumes.
 
 ### Groups
 

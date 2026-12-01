@@ -22,6 +22,10 @@ class MediaRepository(
     private val reactionState = MutableStateFlow<List<ReactionRecord>>(emptyList())
     val reactions: StateFlow<List<ReactionRecord>> = reactionState.asStateFlow()
 
+    private val linkState = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Message id to attachment id, observed so a bubble redraws as soon as its media is linked. */
+    val links: StateFlow<Map<String, String>> = linkState.asStateFlow()
+
     init {
         directory.mkdirs()
         refresh()
@@ -64,7 +68,7 @@ class MediaRepository(
             meta.durationMillis, AttachmentRecord.RECEIVING, 0, System.currentTimeMillis()
         )
         val file = fileFor(meta.attachmentId)
-        RandomAccessFile(file, "rw").use { it.setLength(53L) }
+        RandomAccessFile(file, "rw").use(MediaCrypto::beginFile)
         persist(record)
         return BeginResult(record, false)
     }
@@ -84,8 +88,7 @@ class MediaRepository(
         val file = fileFor(attachmentId)
         RandomAccessFile(file, "rw").use { access ->
             access.seek(access.length())
-            access.writeInt(index)
-            access.write(encryptedChunk)
+            MediaCrypto.writeStoredChunk(access, index, encryptedChunk)
             access.fd.sync()
         }
         val updated = record.copy(receivedChunks = index + 1)
@@ -135,6 +138,23 @@ class MediaRepository(
                 put("message_id", messageId); put("attachment_id", attachmentId)
             })
         }
+        refreshLinks()
+    }
+
+    fun messageForAttachment(attachmentId: String): String? =
+        linkState.value.entries.firstOrNull { it.value == attachmentId }?.key
+
+    /**
+     * Gives up on unfinished incoming transfers. A sender moves one attachment at a time over a live
+     * connection, so anything still open when a new one starts, or after a restart, never resumes —
+     * and would otherwise use up that sender's pending allowance.
+     */
+    @Synchronized
+    fun failUnfinished(senderId: String? = null, exceptId: String? = null) {
+        state.value.filter {
+            it.status == AttachmentRecord.RECEIVING && it.id != exceptId &&
+                (senderId == null || it.senderId == senderId)
+        }.forEach { markFailed(it.id) }
     }
 
     fun attachmentForMessage(messageId: String): AttachmentRecord? = database.read { db ->
@@ -196,15 +216,12 @@ class MediaRepository(
 
     fun get(id: String): AttachmentRecord? = state.value.firstOrNull { it.id == id }
 
-    fun cleanupStaleTransfers() {
-        val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
-        val stale = database.read { db ->
-            db.rawQuery(
-                "SELECT id FROM attachments WHERE status=? AND created_at<?",
-                arrayOf(AttachmentRecord.RECEIVING, cutoff.toString())
-            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    private fun refreshLinks() {
+        linkState.value = database.read { db ->
+            db.rawQuery("SELECT message_id, attachment_id FROM message_attachments", null).use { cursor ->
+                buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) }
+            }
         }
-        stale.forEach(::delete)
     }
 
     fun refresh() {
@@ -214,18 +231,24 @@ class MediaRepository(
             }
         }
         refreshReactions()
+        refreshLinks()
     }
 
     private fun persist(record: AttachmentRecord) {
         database.write { db ->
-            db.replace("attachments", null, ContentValues().apply {
+            val values = ContentValues().apply {
                 put("id", record.id); put("conversation_id", record.conversationId)
                 put("sender_id", record.senderId)
                 put("mime_type", record.mimeType); put("size", record.size); put("sha256", record.sha256)
                 put("media_key", record.mediaKey); put("file_name", record.fileName)
                 put("width", record.width); put("height", record.height); put("duration_millis", record.durationMillis)
                 put("status", record.status); put("received_chunks", record.receivedChunks); put("created_at", record.createdAt)
-            })
+            }
+            // Never REPLACE here: it deletes the old row first, and the foreign key then cascades
+            // away the link between the message and its attachment.
+            if (db.update("attachments", values, "id=?", arrayOf(record.id)) == 0) {
+                db.insertOrThrow("attachments", null, values)
+            }
         }
         refresh()
     }

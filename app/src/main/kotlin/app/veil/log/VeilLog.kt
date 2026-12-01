@@ -21,6 +21,7 @@ object VeilLog {
     const val TRANSPORT = "transport"
     const val NOTIFICATIONS = "notifications"
     const val UI = "ui"
+    const val UPDATE = "update"
 
     val isDebug: Boolean get() = BuildConfig.DEBUG
 

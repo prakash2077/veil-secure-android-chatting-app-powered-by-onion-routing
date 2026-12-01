@@ -9,11 +9,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * Sub-screen header: back arrow plus title. Screens reachable from Home use this so system Back
@@ -30,10 +30,10 @@ fun ScreenTopBar(title: String, modifier: Modifier = Modifier, onBack: (() -> Un
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
         }
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(start = if (onBack != null) 8.dp else 12.dp)
+        GlitchText(
+            title.uppercase(),
+            MaterialTheme.typography.titleMedium.copy(letterSpacing = 2.sp),
+            Modifier.padding(start = if (onBack != null) 8.dp else 12.dp)
         )
     }
 }

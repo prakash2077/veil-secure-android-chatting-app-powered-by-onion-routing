@@ -22,12 +22,9 @@ class MediaRecordTest {
         val file = File.createTempFile("veil-media", ".bin")
         try {
             RandomAccessFile(file, "rw").use { access ->
-                access.setLength(MediaCrypto.HEADER_SIZE)
-                repeat(3) { index ->
-                    access.seek(access.length())
-                    access.writeInt(index)
-                    access.write(chunk(index))
-                }
+                // Written exactly as the sender does: no seeking between records.
+                MediaCrypto.beginFile(access)
+                repeat(3) { index -> MediaCrypto.writeStoredChunk(access, index, chunk(index)) }
                 MediaCrypto.patchHeader(access, chunkSize, totalSize, digest)
                 block(access)
             }

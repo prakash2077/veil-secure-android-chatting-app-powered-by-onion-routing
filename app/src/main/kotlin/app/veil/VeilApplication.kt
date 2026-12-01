@@ -2,6 +2,8 @@ package app.veil
 
 import android.app.Application
 import app.veil.crypto.KeyVault
+import app.veil.data.AttachmentRecord
+import app.veil.update.UpdateManager
 import app.veil.crypto.SignalSessionManager
 import app.veil.data.ContactRepository
 import app.veil.data.GroupRepository
@@ -30,6 +32,8 @@ class VeilApplication : Application() {
         // Before anything else runs, so the first failure of a launch is on disk.
         VeilLog.installFileLog(File(filesDir, "log"))
         VeilLog.i(VeilLog.SERVICE, "Veil ${BuildConfig.VERSION_NAME} started")
+        // Counts visible screens from the first one, so an update never installs under the user.
+        container.updates
     }
 
     val container: AppContainer by lazy { AppContainer(this) }
@@ -65,6 +69,16 @@ class AppContainer(private val application: Application) {
     val engine = MessengerEngine(
         application, identity, contacts, messages, groups, media, invites, sessions,
         signalStore, transport, clientAuth, notifications, mediaSender, preKeys
+    )
+
+    val updates = UpdateManager(
+        application, settings,
+        socksPort = { torController?.states?.value?.socksPort ?: 0 },
+        torReady = { engine.state.value.tor == "on" },
+        busy = {
+            engine.transfers.value.isNotEmpty() ||
+                media.attachments.value.any { it.status == AttachmentRecord.RECEIVING }
+        }
     )
 
     fun createIdentity(displayName: String) {

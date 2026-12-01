@@ -31,6 +31,7 @@ class VeilService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
     private var torObserver: Job? = null
+    private var updateLoop: Job? = null
     private val container by lazy { (application as VeilApplication).container }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -74,6 +75,7 @@ class VeilService : Service() {
                     container.engine.start()
                     container.engine.setTorState("on", tor.onionAddress)
                     VeilLog.i(VeilLog.SERVICE, "Tor and the messaging engine are running")
+                    if (updateLoop?.isActive != true) updateLoop = scope.launch { container.updates.run() }
                 } catch (error: Exception) {
                     VeilLog.e(VeilLog.SERVICE, "Tor failed to start", error)
                     container.engine.stop()

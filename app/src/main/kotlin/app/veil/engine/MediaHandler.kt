@@ -2,6 +2,7 @@ package app.veil.engine
 
 import app.veil.data.AttachmentRecord
 import app.veil.data.ConversationRecord
+import app.veil.protocol.AckPayload
 import app.veil.protocol.CanonicalJson
 import app.veil.protocol.Envelope
 import app.veil.protocol.MediaChunkPayload
@@ -28,6 +29,8 @@ class MediaHandler(private val context: HandlerContext) : FeatureHandler {
         val payload = CanonicalJson.json.decodeFromJsonElement(MediaMetaPayload.serializer(), envelope.payload)
         require(payload.conversationId == ConversationRecord.directId(envelope.senderId))
         require(context.messages.canAcceptIncoming(envelope.senderId, envelope.scope, envelope.counter))
+        context.media.failUnfinished(envelope.senderId, exceptId = payload.attachmentId)
+        context.contacts.get(envelope.senderId)?.let(context.messages::ensureDirectConversation)
         val result = context.media.beginIncoming(payload, envelope.senderId)
         if (result.alreadyComplete) return
         val inserted = context.messages.insertIncoming(
@@ -54,10 +57,16 @@ class MediaHandler(private val context: HandlerContext) : FeatureHandler {
         require(attachment.conversationId == ConversationRecord.directId(envelope.senderId))
         require(attachment.senderId == envelope.senderId)
         if (context.media.complete(payload.attachmentId) && context.acceptControl(envelope)) {
-            val message = context.messages.messages(attachment.conversationId).value.firstOrNull {
-                context.media.attachmentForMessage(it.id)?.id == attachment.id
-            }
-            if (message != null) context.notifications.notifyMessage(message, senderName, senderName, attachment)
+            val messageId = context.media.messageForAttachment(attachment.id) ?: return
+            val message = context.messages.messages(attachment.conversationId).value
+                .firstOrNull { it.id == messageId } ?: return
+            context.notifications.notifyMessage(message, senderName, senderName, attachment)
+            // The sender shows "delivered" only once the whole file has arrived and verified.
+            val wireId = ConversationRecord.directId(context.identity.requireIdentity().userId)
+            context.sendSigned(
+                envelope.senderId, Envelope.TYPE_ACK,
+                Signing.payload(AckPayload(messageId, wireId), AckPayload.serializer())
+            )
         }
     }
 }

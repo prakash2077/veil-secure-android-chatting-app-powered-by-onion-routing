@@ -165,6 +165,22 @@ sequenceDiagram
 
 Reactions and acknowledgments use the same authenticated envelope path. Media metadata, chunks, and completion are separate message types so attachments can resume within a live connection and notify only after full verification.
 
+## Self-update
+
+`update/UpdateManager` runs while `VeilService` does. Every six hours, once Tor is on, it fetches
+`update-<buildType>.json` from the latest GitHub release through the Tor SOCKS port (`update/TorHttps`;
+host names are resolved by Tor). A newer version is downloaded to the app cache, resuming partial
+files, then checked: SHA-256, package name, version code and signing certificate. It is installed
+through `PackageInstaller` without a prompt where Android allows, only while no screen is visible and
+no transfer is running, or when the user taps **Install now**. `BootReceiver` restarts the connection
+after the package is replaced.
+
+## Interface
+
+Screens are Compose, themed by `ui/theme/Theme.kt` (dark by default). Illustrations live in
+`ui/art/Drawings.kt` as path tables drawn by `ui/art/Artwork.kt`. The window is edge to edge, so
+`VeilApp` applies the keyboard inset to every screen.
+
 ## Private groups
 
 Groups use Signal sender keys and an owner relay:
@@ -185,7 +201,9 @@ Supported media:
 - JPEG, PNG, WebP, and animated GIF images.
 - MP4, WebM, 3GPP, and QuickTime video.
 
-Outbound media is sniffed rather than trusting only the MIME type. Dimensions, pixel count, duration, and size are checked before encryption.
+Outbound media is sniffed rather than trusting only the MIME type. Dimensions, pixel count, duration, and size are checked before encryption. A photo over the pixel, side or size limit, or in a format the recipient cannot take (HEIC, AVIF), is scaled and re-encoded as JPEG (PNG if transparent) in memory (`data/MediaSender`).
+
+Attachments are sent one at a time, outside the UI's single-action gate, with progress exposed by `MessengerEngine.transfers`. The recipient of a direct attachment acknowledges the message once the whole file has verified. A receiver abandons that sender's older unfinished transfer when a new one starts, and all unfinished transfers when the engine starts. Attachment rows are updated in place: `REPLACE` would cascade away the `message_attachments` link.
 
 Each attachment uses a random 32-byte XChaCha20-Poly1305-IETF key. The encrypted file contains:
 

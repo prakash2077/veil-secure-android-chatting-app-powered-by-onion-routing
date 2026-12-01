@@ -33,8 +33,17 @@ object Socks5Socket {
 
     /** A first connection to an onion service (descriptor fetch plus rendezvous) can be slow. */
     fun connect(proxyPort: Int, onionAddress: String, onionPort: Int, timeoutMillis: Int = 90_000): Socket {
-        require(proxyPort in 1..65535 && onionPort in 1..65535)
         require(Limits.validOnionAddress(onionAddress))
+        return connectHost(proxyPort, onionAddress, onionPort, timeoutMillis)
+    }
+
+    /**
+     * Connects to a named host through Tor. The name travels to Tor unresolved, so no DNS query
+     * leaves the device. Peer traffic uses [connect], which only accepts onion addresses.
+     */
+    fun connectHost(proxyPort: Int, hostName: String, port: Int, timeoutMillis: Int = 90_000): Socket {
+        require(proxyPort in 1..65535 && port in 1..65535)
+        require(hostName.length in 1..255 && hostName.all { it.isLetterOrDigit() || it in ".-" })
         val socket = Socket()
         try {
             socket.connect(InetSocketAddress(loopback, proxyPort), timeoutMillis)
@@ -48,14 +57,14 @@ object Socks5Socket {
             input.readFully(greeting)
             if (greeting[0].toInt() != 5 || greeting[1].toInt() != 0) throw IOException("SOCKS5 authentication failed")
 
-            val host = onionAddress.toByteArray(Charsets.US_ASCII)
+            val host = hostName.toByteArray(Charsets.US_ASCII)
             output.writeByte(5)
             output.writeByte(1)
             output.writeByte(0)
             output.writeByte(3)
             output.writeByte(host.size)
             output.write(host)
-            output.writeShort(onionPort)
+            output.writeShort(port)
             output.flush()
 
             val response = ByteArray(4)

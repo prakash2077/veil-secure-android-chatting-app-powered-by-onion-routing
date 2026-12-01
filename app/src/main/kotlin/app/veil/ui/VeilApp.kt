@@ -9,6 +9,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -64,9 +67,15 @@ fun VeilApp(viewModel: ChatViewModel) {
         viewModel.goBack()
     }
 
+    // A keyboard opened on one screen must not follow the user to the next.
+    val focus = LocalFocusManager.current
+    LaunchedEffect(navigation.current) { focus.clearFocus() }
+
     VeilTheme(appearance = appearance) {
-        Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbar, Modifier.imePadding()) }) { padding ->
+            // The window draws edge to edge, so the keyboard does not resize it: every screen is
+            // lifted above it here. Consuming the system bar insets first stops them counting twice.
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
                 if (identity == null) {
                     OnboardingScreen(viewModel)
                 } else {

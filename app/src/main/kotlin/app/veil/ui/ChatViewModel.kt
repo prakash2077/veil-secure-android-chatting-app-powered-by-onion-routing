@@ -46,12 +46,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val groups = container.groups.groups
     val attachments = container.media.attachments
     val reactions = container.media.reactions
+    val attachmentLinks = container.media.links
+    val transfers = engine.transfers
     val status = engine.state
 
     val appearanceFlow = settings.appearanceFlow
     val notificationPreviewFlow = settings.notificationPreviewFlow
     val bootRestartFlow = settings.bootRestartFlow
     val torAutoConnectFlow = settings.torAutoConnectFlow
+    val autoUpdateFlow = settings.autoUpdateFlow
+    val updateState = container.updates.state
+    val canInstallUpdates: Boolean get() = container.updates.canInstall
+    fun setAutoUpdate(value: Boolean) {
+        settings.autoUpdate = value
+    }
+    fun checkForUpdate() = container.updates.checkNow()
+    fun installUpdate() = container.updates.installNow()
+    fun installPermissionIntent() = container.updates.installPermissionIntent()
 
     // Destination and direction update together so rapid navigation cannot desynchronize the slide.
     private val mutableNavigation = MutableStateFlow(NavigationState(listOf(Screen.Home), true))
@@ -333,22 +344,59 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         returnTo(Screen.Contacts)
     }
 
-    fun sendText(conversationId: String, body: String) = action {
-        val sent = if (conversationId.startsWith("direct:")) {
+    /** Unsent text per conversation, kept for as long as the app is running. */
+    private val drafts = mutableMapOf<String, String>()
+    fun draft(conversationId: String): String = drafts[conversationId].orEmpty()
+    fun saveDraft(conversationId: String, text: String) {
+        drafts[conversationId] = text
+    }
+
+    // Sends run outside [action]: a transfer over Tor takes minutes, and must not block texting or
+    // any other button meanwhile.
+    fun sendText(conversationId: String, body: String) = send(
+        failure = "Message was not delivered. Online-only mode does not queue it.",
+        // Put the text back if nothing newer has been typed, so it is not lost.
+        restore = { if (draft(conversationId).isEmpty()) restoreDraft(conversationId, body) }
+    ) {
+        if (conversationId.startsWith("direct:")) {
             engine.sendText(conversationId.removePrefix("direct:"), body)
         } else {
             engine.sendGroupText(conversationId, body)
         }
-        if (!sent) mutableMessage.value = "Message was not delivered. Online-only mode does not queue it."
     }
 
-    fun sendMedia(conversationId: String, uri: Uri, caption: String) = action {
-        val sent = if (conversationId.startsWith("direct:")) {
+    fun sendMedia(conversationId: String, uri: Uri, caption: String) = send(
+        failure = "Attachment was not delivered.",
+        restore = { if (draft(conversationId).isEmpty()) restoreDraft(conversationId, caption) }
+    ) {
+        if (conversationId.startsWith("direct:")) {
             engine.sendMedia(conversationId.removePrefix("direct:"), uri, caption)
         } else {
             engine.sendGroupMedia(conversationId, uri, caption)
         }
-        if (!sent) mutableMessage.value = "Attachment was not delivered."
+    }
+
+    private val mutableRestoredDraft = MutableStateFlow(0)
+    /** Changes whenever a failed send puts text back, so the open chat re-reads its draft. */
+    val restoredDraft: StateFlow<Int> = mutableRestoredDraft.asStateFlow()
+
+    private fun restoreDraft(conversationId: String, text: String) {
+        saveDraft(conversationId, text)
+        mutableRestoredDraft.update { it + 1 }
+    }
+
+    private fun send(failure: String, restore: () -> Unit, block: suspend () -> Boolean) {
+        viewModelScope.launch {
+            try {
+                if (!block()) mutableMessage.value = failure
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                VeilLog.e(VeilLog.UI, "send failed", error)
+                restore()
+                mutableMessage.value = error.message ?: failure
+            }
+        }
     }
 
     fun react(conversationId: String, messageId: String, emoji: String) = viewModelScope.launch {
@@ -389,7 +437,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Unvalidated sender details for the confirmation prompt; null when unreadable. */
     fun invitePreview(encoded: String) =
         runCatching { container.invites.preview(normalizeInvite(encoded)) }.getOrNull()
-    fun attachment(messageId: String) = container.media.attachmentForMessage(messageId)
     fun decryptImage(attachmentId: String): ByteArray? = container.media.decryptImage(attachmentId)
     fun openMedia(attachmentId: String) = container.media.open(attachmentId)
     fun safetyNumber(contactId: String): String {

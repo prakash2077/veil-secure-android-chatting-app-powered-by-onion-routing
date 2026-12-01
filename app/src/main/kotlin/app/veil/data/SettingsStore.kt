@@ -74,10 +74,29 @@ class SettingsStore(context: Context) {
             _torAutoConnect.value = value
         }
 
+    private val _autoUpdate = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE, true))
+    val autoUpdateFlow: StateFlow<Boolean> get() = _autoUpdate
+
+    /** Check for, download and install new releases without being asked. */
+    var autoUpdate: Boolean
+        get() = _autoUpdate.value
+        set(value) {
+            prefs.edit { putBoolean(KEY_AUTO_UPDATE, value) }
+            _autoUpdate.value = value
+        }
+
+    /** When a release was last looked up successfully; survives restarts so checks stay spaced. */
+    var lastUpdateCheck: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        set(value) {
+            prefs.edit { putLong(KEY_LAST_UPDATE_CHECK, value) }
+        }
+
     private fun readStoredAppearance(): Appearance =
         prefs.getString(KEY_APPEARANCE, null)
             ?.let { stored -> runCatching { Appearance.valueOf(stored) }.getOrNull() }
-            ?: Appearance.System
+            // Veil is drawn for a dark screen; the other themes are opt-in.
+            ?: Appearance.Dark
 
     companion object {
         private const val FILE = "veil_settings"
@@ -86,6 +105,8 @@ class SettingsStore(context: Context) {
         private const val KEY_APPEARANCE = "appearance"
         private const val KEY_NOTIFICATION_PROMPT_ASKED = "notification_prompt_asked"
         private const val KEY_TOR_AUTO_CONNECT = "tor_auto_connect"
+        private const val KEY_AUTO_UPDATE = "auto_update"
+        private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
         private const val KEY_LEGACY_SERVICE_ENABLED = "service_enabled"
     }
 }

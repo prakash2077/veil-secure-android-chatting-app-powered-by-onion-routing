@@ -27,6 +27,9 @@ Veil-debug.apk
 # Research material (decompiled third-party APKs, extracted resources, SDK, Gradle dists)
 .tools/
 
+# Release files staged by scripts/make-update.ps1
+dist/
+
 # Scratch
 .logo-preview/
 scratch/

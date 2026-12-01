@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import app.veil.ui.widget.HudButton
+import app.veil.ui.widget.Portrait
+import app.veil.ui.widget.PortraitKind
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.veil.ui.ChatViewModel
-import app.veil.ui.widget.Monogram
 import app.veil.ui.widget.ScreenTopBar
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -68,7 +69,7 @@ fun ImportInviteScreen(viewModel: ChatViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Monogram(preview.displayName)
+                    Portrait(preview.displayName, kind = PortraitKind.Unverified)
                     Column {
                         Text(
                             preview.displayName,
@@ -127,11 +128,12 @@ fun ImportInviteScreen(viewModel: ChatViewModel) {
             Modifier.fillMaxWidth().padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(
-                onClick = { encoded?.let(viewModel::importInvite) },
-                enabled = !busy && preview != null && !preview.expired,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Connect") }
+            HudButton(
+                "Connect",
+                { encoded?.let(viewModel::importInvite) },
+                Modifier.fillMaxWidth(),
+                enabled = !busy && preview != null && !preview.expired
+            )
             TextButton(onClick = {
                 viewModel.consumeIncomingInvite()
                 viewModel.goBack()

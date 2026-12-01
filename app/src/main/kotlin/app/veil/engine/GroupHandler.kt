@@ -444,6 +444,7 @@ class GroupHandler(
         val payload = CanonicalJson.json.decodeFromJsonElement(MediaMetaPayload.serializer(), message.payload)
         require(payload.conversationId == group.id)
         require(context.messages.canAcceptIncoming(sender.userId, "group:${group.id}", message.counter))
+        context.media.failUnfinished(sender.userId, exceptId = payload.attachmentId)
         val result = context.media.beginIncoming(payload, sender.userId)
         if (!result.alreadyComplete && context.messages.insertIncoming(
                 group.id, sender.userId, message.messageId, message.counter, message.timestamp, payload.caption,
@@ -472,7 +473,8 @@ class GroupHandler(
         if (context.media.complete(payload.attachmentId) &&
             context.messages.acceptControl(sender.userId, "group:${group.id}", message.counter)
         ) {
-            val record = context.messages.messages(group.id).value.firstOrNull { context.media.attachmentForMessage(it.id)?.id == attachment.id }
+            val messageId = context.media.messageForAttachment(attachment.id)
+            val record = context.messages.messages(group.id).value.firstOrNull { it.id == messageId }
             if (record != null) context.notifications.notifyMessage(record, group.name, sender.displayName, attachment)
         }
     }
