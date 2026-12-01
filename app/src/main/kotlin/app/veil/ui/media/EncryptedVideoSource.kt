@@ -3,7 +3,6 @@ package app.veil.ui.media
 import app.veil.crypto.MediaCrypto
 import app.veil.data.AttachmentRecord
 import app.veil.protocol.Encoding
-import app.veil.protocol.Limits
 import android.media.MediaDataSource
 import java.io.RandomAccessFile
 
@@ -48,12 +47,7 @@ class EncryptedVideoSource(record: AttachmentRecord, filePath: String) : MediaDa
         val remaining = header.totalSize - index.toLong() * header.chunkSize
         val expected = minOf(header.chunkSize.toLong(), remaining).toInt()
         access.seek(MediaCrypto.recordOffset(header.size, header.chunkSize, index))
-        val storedIndex = access.readInt()
-        require(storedIndex == index)
-        val length = access.readInt()
-        require(length == expected + 40 && length <= Limits.MEDIA_CHUNK_BYTES + 40)
-        val encrypted = ByteArray(length)
-        access.readFully(encrypted)
+        val encrypted = MediaCrypto.readStoredChunk(access, header, index)
         return MediaCrypto.decryptChunk(encrypted, key, attachmentId, index, digest).also {
             require(it.size == expected)
         }

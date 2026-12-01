@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,7 +26,7 @@ fun VerifyContactScreen(contactId: String, viewModel: ChatViewModel) {
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar("Verify contact", onBack = viewModel::goBack)
         Column(
-            Modifier.weight(1f).fillMaxWidth().padding(20.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(contact?.displayName ?: "Unknown contact", fontWeight = FontWeight.SemiBold)
@@ -37,6 +39,12 @@ fun VerifyContactScreen(contactId: String, viewModel: ChatViewModel) {
             Text(
                 "If any digit differs, do not verify. Remove the contact and exchange a new invite.",
                 color = MaterialTheme.colorScheme.error
+            )
+            Text(
+                "Your contact has to do the same on their phone: messages are accepted only after " +
+                    "each side has verified the other.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Button(onClick = { viewModel.verifyContact(contactId) }) { Text("The digits match") }
         }

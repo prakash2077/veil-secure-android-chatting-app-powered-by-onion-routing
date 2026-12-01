@@ -94,25 +94,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         mutableIncomingInvite.value = null
     }
 
-    /** True while a pairing attempt is open; drives the Cancel affordance on the import screens. */
-    private val mutablePairingPending = MutableStateFlow(false)
-    val pairingPending: StateFlow<Boolean> = mutablePairingPending.asStateFlow()
-
-    private fun refreshPairingState() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            mutablePairingPending.value =
-                runCatching { engine.pairingInProgress() }.getOrDefault(false)
-        }
-    }
-
     fun cancelPairing() = action {
+        awaitingContact.value = null
         engine.cancelPairing()
-        mutablePairingPending.value = false
         mutableMessage.value = "Pairing cancelled. Ask for a fresh invite link."
     }
 
-    /** Contact this device is waiting to see after importing an invite, so its chat can be opened. */
+    fun dismissError() = engine.dismissError()
+
+    /** Contact this device is waiting to see after importing an invite, so it can be verified. */
     private val awaitingContact = MutableStateFlow<String?>(null)
+
+    /** Contacts already seen, so one that appears because someone used our invite is announced. */
+    private var knownContacts: Set<String> = container.contacts.contacts.value.mapTo(mutableSetOf()) { it.userId }
 
     init {
         viewModelScope.launch {
@@ -121,14 +115,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         // Pairing finishes whenever the peer answers, which may be minutes later, so this waits for
         // the contact instead of polling a fixed window after the import.
         viewModelScope.launch {
-            contacts.collect { completePendingPairing() }
+            contacts.collect { current ->
+                val added = current.filter { it.userId !in knownContacts }
+                knownContacts = current.mapTo(mutableSetOf()) { it.userId }
+                val waiting = awaitingContact.value
+                completePendingPairing()
+                added.firstOrNull { it.userId != waiting }?.let { announceInviteAccepted(it.displayName) }
+            }
         }
-        refreshPairingState()
+    }
+
+    /** The inviter's side of pairing: someone redeemed our link and now needs verification. */
+    private fun announceInviteAccepted(name: String) {
+        mutableMessage.value = "$name used your invite. Compare safety numbers to start chatting."
+        if (mutableNavigation.value.current == Screen.Invite) {
+            // The link on screen is spent.
+            mutableInvite.value = null
+            mutableInviteExpiresAt.value = null
+            returnTo(Screen.Contacts)
+        }
     }
 
     fun navigate(screen: Screen) {
         if (screen is Screen.Chat) ensureDirectConversation(screen.conversationId)
-        if (screen is Screen.AddContact) refreshPairingState()
         mutableNavigation.update { current ->
             if (current.current == screen) current else NavigationState(current.stack + screen, true)
         }
@@ -153,6 +162,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openConversation(conversationId: String) {
         ensureDirectConversation(conversationId)
+        // The id can arrive in an intent from any app; only open conversations that exist.
+        if (conversations.value.none { it.id == conversationId }) return
         mutableNavigation.value = NavigationState(listOf(Screen.Home, Screen.Chat(conversationId)), true)
     }
 
@@ -281,22 +292,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val payload = normalizeInvite(encoded)
         val preview = runCatching { invitePreview(payload) }.getOrNull()
         awaitTorConnection()
-        engine.importInvite(payload)
+        // Marked before the import starts, so a fast answer is never mistaken for someone using
+        // our own invite.
+        awaitingContact.value = preview?.userId
+        try {
+            engine.importInvite(payload)
+        } catch (error: Exception) {
+            awaitingContact.value = null
+            throw error
+        }
         mutableIncomingInvite.value = null
         returnTo(Screen.Contacts)
         preview?.let {
-            awaitingContact.value = it.userId
             mutableMessage.value = "Connecting to ${it.displayName}…"
             VeilLog.i(VeilLog.UI, "waiting for pairing with ${it.displayName} to complete")
             // The peer may answer before the import call returns, so check the current list too.
             completePendingPairing()
         }
-        refreshPairingState()
     }
 
     /**
-     * Opens the conversation of the contact this device is waiting for, or reports it in the
-     * snackbar when the user has already moved on to another screen.
+     * Opens verification for the contact this device is waiting for (nothing can be sent before
+     * that), or reports it in the snackbar when the user has moved on to another screen.
      */
     private fun completePendingPairing() {
         val waiting = awaitingContact.value ?: return
@@ -304,7 +321,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         awaitingContact.value = null
         VeilLog.i(VeilLog.UI, "pairing complete; opening ${contact.displayName}")
         if (mutableNavigation.value.current == Screen.Contacts) {
-            openConversation("direct:${contact.userId}")
+            navigate(Screen.VerifyContact(contact.userId))
         } else {
             mutableMessage.value = "${contact.displayName} is now in your contacts."
         }
@@ -395,7 +412,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 throw error
             } catch (error: Exception) {
                 VeilLog.e(VeilLog.UI, "action failed", error)
-                mutableMessage.value = error.message ?: "Action failed"
+                mutableMessage.value = if (error is kotlinx.serialization.SerializationException) {
+                    "That is not a readable Veil invite."
+                } else {
+                    error.message ?: "Action failed"
+                }
             } finally {
                 mutableBusy.value = false
             }

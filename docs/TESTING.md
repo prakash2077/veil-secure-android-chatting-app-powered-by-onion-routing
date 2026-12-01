@@ -10,14 +10,18 @@ Run:
 ./gradlew :app:testDebugUnitTest
 ```
 
-Current suite: 33 tests.
+Current suite: 46 tests.
 
 | Test | Coverage |
 | --- | --- |
 | `EncodingTest` | Base32 round trips, invalid input, stable user IDs, full-size media Base64, constant-time comparison |
 | `CanonicalJsonTest` | Recursive key ordering, punctuation preservation, array order |
 | `WireFrameTest` | Frame round trip, truncation, invalid magic, oversized frames |
-| `ModelsTest` | Envelope validation, scope validation, emoji sequence validation |
+| `ModelsTest` | Envelope validation, scope validation, emoji sequence validation, every pairing type accepted |
+| `TorTransportTest` | Two real transports over a local SOCKS5 stand-in: frames name their sender, replies use the incoming socket, forged connections cannot take over or cut a route |
+| `GroupKeySealTest` | Identity-signed sender keys with real libsignal: delivery and group decryption, forged signer, wrong context |
+| `MediaRecordTest` | Attachment record layout read sequentially and by index |
+| `VeilLogTest` | Parser errors never carry their input into the log |
 | `GroupAssociatedDataTest` | Group, epoch, sender, and recipient binding |
 | `InviteLinkTest` | Deflated `veil://invite?d=` round trip, legacy `?data=` decoding, truncated-stream rejection, base64url alphabet, unicode names, malformed-input rejection, case rules, duplicate parameters, realistic invite sizing |
 | `MotionTest` | Emphasized path anchors, monotonicity, bounds, and Android framework quadratic interpolators |
@@ -81,15 +85,18 @@ Delete the file to return to the generated configuration. Release builds ignore 
 
 ## Current verification record
 
-The following checks passed for the moved project:
+The following checks passed for `0.3.0` (8) on 2026-12-01:
 
-- 27 JVM unit tests.
+- 46 JVM unit tests.
 - Android lint with zero errors.
 - Debug APK build.
-- Instrumentation APK build.
+- Instrumentation APK build (not run: no device was attached).
 - R8 release APK build.
-- Native-library inspection for Tor, libsignal, SQLCipher, libsodium, and JNA.
-- Gradle configuration loaded from the project root.
+
+`0.3.0` has not been run on a device, so there is no start-up log for it and pairing, chat, media and
+groups are not yet confirmed over real Tor.
+
+Earlier record:
 
 During development, Android 16 device runs passed cryptography, Signal handshake, encrypted storage, contact-card identity-proof, and manual onboarding checks. The storage test was subsequently changed to use a unique test database; rerun `connectedDebugAndroidTest` on the final source before release.
 
@@ -133,6 +140,9 @@ Use test identities and non-sensitive content. Record device model, Android vers
 - [ ] Malformed, truncated, foreign-scheme, and oversized link inputs are rejected without crashing.
 - [ ] Expired, altered, replayed, and already-used invites are rejected.
 - [ ] Pairing works in both directions.
+- [ ] The importer sees pairing progress; the inviter gets a new-contact notice.
+- [ ] Pairing completes when the inviter comes online several minutes after the import.
+- [ ] A used or unknown invite shows the rejection reason on the importer.
 - [ ] Safety numbers match on both devices.
 - [ ] Unverified contacts cannot send or receive chat/media.
 - [ ] Replacing a pending invite does not orphan Tor credentials.
@@ -186,7 +196,7 @@ Use test identities and non-sensitive content. Record device model, Android vers
 1. Use two dedicated Android devices or two isolated test environments.
 2. Install the same signed build on both.
 3. Create different test identities and connect both to Tor.
-4. Exchange an invite link (share sheet or `veil://` deep link), confirm the sender on the import screen, and verify matching safety numbers. There is no approval step on either side: the inviter's app answers as soon as the request arrives, and the importer's app opens the new conversation by itself.
+4. Exchange an invite link (share sheet or `veil://` deep link), confirm the sender on the import screen, and verify matching safety numbers. There is no approval step on either side: the inviter's app answers as soon as the request arrives, and the importer's app opens the safety-number screen by itself. Both sides must verify before sending.
 5. Send direct text in both directions and confirm acknowledgments.
 6. Send an image, animated GIF, and short video in both directions.
 7. Add reactions and restart both apps to confirm persistence.

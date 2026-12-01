@@ -51,9 +51,11 @@ class DirectHandler(private val context: HandlerContext) : FeatureHandler {
         if (inserted) {
             val message = context.messages.messages(payload.conversationId).value.firstOrNull { it.id == envelope.messageId }
             if (message != null) context.notifications.notifyMessage(message, contact.displayName, contact.displayName, null)
+            // Named after this device, because the acknowledgment is direct traffic we send.
+            val wireId = ConversationRecord.directId(context.identity.requireIdentity().userId)
             context.sendSigned(
                 envelope.senderId, Envelope.TYPE_ACK,
-                Signing.payload(AckPayload(envelope.messageId, payload.conversationId), AckPayload.serializer())
+                Signing.payload(AckPayload(envelope.messageId, wireId), AckPayload.serializer())
             )
         }
     }

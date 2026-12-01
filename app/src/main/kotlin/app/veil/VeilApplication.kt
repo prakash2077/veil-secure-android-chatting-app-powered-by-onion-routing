@@ -59,7 +59,9 @@ class AppContainer(private val application: Application) {
     var torController: TorController? = null
     private val authDirectory = File(application.filesDir, "onion_auth")
     val clientAuth = TorClientAuth(application) { torController?.reloadClientAuth() }
-    val transport = TorTransport(localPort) { torController?.states?.value?.socksPort ?: 0 }
+    val transport = TorTransport(localPort, { identity.current.value?.userId }) {
+        torController?.states?.value?.socksPort ?: 0
+    }
     val engine = MessengerEngine(
         application, identity, contacts, messages, groups, media, invites, sessions,
         signalStore, transport, clientAuth, notifications, mediaSender, preKeys

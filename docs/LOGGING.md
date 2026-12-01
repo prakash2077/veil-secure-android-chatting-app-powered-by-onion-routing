@@ -13,7 +13,7 @@ Logcat tags are `Veil/<category>`:
 | `service` | `VeilLog.SERVICE` | Foreground service lifecycle, notification text updates |
 | `engine` | `VeilLog.ENGINE` | Engine start/stop, Tor state transitions, reported errors |
 | `notifications` | `VeilLog.NOTIFICATIONS` | Message notification posting, suppression, cancellation |
-| `transport` | `VeilLog.TRANSPORT` | Reserved for peer transport diagnostics |
+| `transport` | `VeilLog.TRANSPORT` | Dials, connection failures, rejected incoming connections |
 | `ui` | `VeilLog.UI` | User actions that need Tor, dropped or failed actions, waits for the connection |
 
 ## Levels
@@ -91,7 +91,6 @@ The pairing path logs one line per step, so a stuck invite can be followed end t
 D/Veil/ui: action needs Tor; engine reports 'off', waiting
 I/Veil/tor: Tor ready in 3661 ms after 1 attempt(s); socks port 9050, onion owmpng5n…
 I/Veil/engine: invite decoded for owmpng5n…
-I/Veil/engine: session prepared for invite; connecting to invitee onion
 I/Veil/transport: connecting to owmpng5n… over port 9050
 I/Veil/transport: connected to owmpng5n…
 I/Veil/engine: pairing request sent; waiting for the peer to answer
@@ -100,7 +99,7 @@ I/Veil/engine: pairing request sent; waiting for the peer to answer
 On the other device:
 
 ```text
-I/Veil/engine: pairing request received for owmpng5n…; invite <id>
+I/Veil/engine: pairing request received for owmpng5n…
 I/Veil/engine: pairing request accepted; contact stored
 I/Veil/engine: pairing accept sent back to the new contact
 ```

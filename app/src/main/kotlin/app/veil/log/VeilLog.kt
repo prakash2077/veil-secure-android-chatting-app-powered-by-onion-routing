@@ -56,13 +56,28 @@ object VeilLog {
     }
 
     fun w(category: String, message: String, error: Throwable? = null) {
-        if (error == null) Log.w(tag(category), message) else Log.w(tag(category), message, error)
-        write("W", category, message + describe(error))
+        val safe = redact(error)
+        if (safe == null) Log.w(tag(category), message) else Log.w(tag(category), message, safe)
+        write("W", category, message + describe(safe))
     }
 
     fun e(category: String, message: String, error: Throwable? = null) {
-        if (error == null) Log.e(tag(category), message) else Log.e(tag(category), message, error)
-        write("E", category, message + describe(error))
+        val safe = redact(error)
+        if (safe == null) Log.e(tag(category), message) else Log.e(tag(category), message, safe)
+        write("E", category, message + describe(safe))
+    }
+
+    /**
+     * Parser exceptions quote their input, which here can be an invite or a decrypted envelope. Such
+     * an error is replaced by its type and stack trace, without any message.
+     */
+    internal fun redact(error: Throwable?): Throwable? {
+        if (error == null) return null
+        val quotesInput = generateSequence(error) { it.cause }.take(8)
+            .any { it is kotlinx.serialization.SerializationException }
+        if (!quotesInput) return error
+        return RuntimeException("${error.javaClass.simpleName} (details withheld)")
+            .also { it.stackTrace = error.stackTrace }
     }
 
     private fun describe(error: Throwable?): String =

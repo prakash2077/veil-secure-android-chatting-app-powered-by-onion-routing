@@ -130,7 +130,12 @@ class MessageRepository(private val database: VeilDatabase) {
                 put("last_sent", lastSent)
             })
             true
-        }.also { if (it) refreshMessages(conversationId) }
+        }.also {
+            if (it) {
+                refreshMessages(conversationId)
+                refreshConversations()
+            }
+        }
     }
 
     fun acceptControl(senderId: String, scope: String, counter: Long): Boolean = database.transaction { db ->
@@ -152,16 +157,25 @@ class MessageRepository(private val database: VeilDatabase) {
         true
     }
 
-    fun markDelivered(messageId: String): Boolean = database.write { db ->
-        val values = ContentValues().apply { put("status", MessageRecord.DELIVERED) }
-        db.update("messages", values, "id=? AND outgoing=1", arrayOf(messageId)) > 0
-    }
+    fun markDelivered(messageId: String): Boolean = setStatus(messageId, MessageRecord.DELIVERED)
 
     fun markFailed(messageId: String) {
-        database.write { db ->
-            val values = ContentValues().apply { put("status", MessageRecord.FAILED) }
-            db.update("messages", values, "id=? AND outgoing=1", arrayOf(messageId))
-        }
+        setStatus(messageId, MessageRecord.FAILED)
+    }
+
+    private fun setStatus(messageId: String, status: String): Boolean {
+        val conversationId = database.write { db ->
+            val values = ContentValues().apply { put("status", status) }
+            if (db.update("messages", values, "id=? AND outgoing=1", arrayOf(messageId)) == 0) {
+                null
+            } else {
+                db.rawQuery("SELECT conversation_id FROM messages WHERE id=?", arrayOf(messageId)).use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }
+        } ?: return false
+        refreshMessages(conversationId)
+        return true
     }
 
     fun deleteConversation(conversationId: String) {

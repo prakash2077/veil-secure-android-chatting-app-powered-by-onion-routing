@@ -17,7 +17,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE, android.view.WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
-        handleIntent(intent)
+        // A recreated activity still holds its launch intent; replaying it would resurrect an
+        // invite the user already dealt with.
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             VeilApp(viewModel)
         }

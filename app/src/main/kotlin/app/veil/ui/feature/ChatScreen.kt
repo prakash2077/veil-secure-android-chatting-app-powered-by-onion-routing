@@ -84,8 +84,12 @@ fun ChatScreen(conversationId: String, viewModel: ChatViewModel) {
     val localIdentity by viewModel.identity.collectAsStateWithLifecycle()
     val contactId = conversationId.removePrefix("direct:")
     val isDirect = conversationId.startsWith("direct:")
-    val contact = viewModel.contact(contactId)
-    val group = viewModel.group(conversationId)
+    // Observed, so verification, group activation and finished transfers redraw the screen.
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
+    val attachments by viewModel.attachments.collectAsStateWithLifecycle()
+    val contact = contacts.firstOrNull { it.userId == contactId }
+    val group = groups.firstOrNull { it.id == conversationId }
     val title = contact?.displayName ?: group?.name ?: "Conversation"
     val online = if (isDirect) {
         status.peers[contactId]?.connected == true
@@ -192,7 +196,7 @@ fun ChatScreen(conversationId: String, viewModel: ChatViewModel) {
                 // Read `settled` here, at the leaf, so a new arrival invalidates only the affected
                 // row rather than the whole transcript.
                 val animateIn = message.id !in settled
-                val attachment = viewModel.attachment(message.id)
+                val attachment = remember(message.id, attachments) { viewModel.attachment(message.id) }
                 MessageBubble(
                     message = message,
                     attachment = attachment,

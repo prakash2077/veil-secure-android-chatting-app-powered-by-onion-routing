@@ -5,16 +5,14 @@ import app.veil.protocol.Limits
 import com.goterl.lazysodium.LazySodiumAndroid
 import com.goterl.lazysodium.SodiumAndroid
 import com.goterl.lazysodium.interfaces.AEAD
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.RandomAccessFile
 import java.util.UUID
 
 object MediaCrypto {
     private const val MAGIC = "VEILMED1"
     private const val VERSION = 1
-    private val sodium = LazySodiumAndroid(SodiumAndroid())
+    // Lazy, so the file-layout helpers can be exercised on the JVM without the native library.
+    private val sodium by lazy { LazySodiumAndroid(SodiumAndroid()) }
 
     fun associatedData(attachmentId: String, index: Int, digest: ByteArray): ByteArray {
         val uuid = UUID.fromString(attachmentId)
@@ -63,31 +61,6 @@ object MediaCrypto {
         return plaintext
     }
 
-    fun writeHeader(output: DataOutputStream, chunkSize: Int, totalSize: Long, digest: ByteArray) {
-        require(chunkSize in 1..64 * 1024 && digest.size == 32)
-        output.write(MAGIC.toByteArray(Charsets.US_ASCII))
-        output.writeByte(VERSION)
-        output.writeInt(chunkSize)
-        output.writeLong(totalSize)
-        output.write(digest)
-    }
-
-    fun writeRecord(output: DataOutputStream, index: Int, encrypted: ByteArray) {
-        require(index >= 0 && encrypted.size in 40..64 * 1024 + 16)
-        output.writeInt(index)
-        output.write(encrypted)
-    }
-
-    fun readRecord(input: DataInputStream, expectedIndex: Int, key: ByteArray, attachmentId: String, digest: ByteArray): ByteArray {
-        val index = input.readInt()
-        check(index == expectedIndex) { "Out-of-order media chunk" }
-        val length = input.readInt()
-        require(length in 40..64 * 1024 + 16)
-        val encrypted = ByteArray(length)
-        input.readFully(encrypted)
-        return decryptChunk(encrypted, key, attachmentId, index, digest)
-    }
-
     fun verifyDigest(plaintextHash: ByteArray, expectedDigest: ByteArray) {
         check(Encoding.constantTimeEquals(plaintextHash, expectedDigest)) { "Media digest mismatch" }
     }
@@ -115,8 +88,23 @@ object MediaCrypto {
         return Header(chunkSize, totalSize, digest)
     }
 
+    /** Nonce plus authentication tag added to every chunk. */
+    const val CHUNK_OVERHEAD = 40
+
     fun recordOffset(headerSize: Long, chunkSize: Int, index: Int): Long =
-        headerSize + index.toLong() * (4L + 24 + chunkSize + 16)
+        headerSize + index.toLong() * (4L + CHUNK_OVERHEAD + chunkSize)
+
+    /**
+     * Reads record [index] from the current position: `uint32 index | nonce | ciphertext | tag`.
+     * Records carry no length field; it follows from the header.
+     */
+    fun readStoredChunk(file: RandomAccessFile, header: Header, index: Int): ByteArray {
+        val remaining = header.totalSize - index.toLong() * header.chunkSize
+        require(index >= 0 && remaining > 0) { "No such media chunk" }
+        check(file.readInt() == index) { "Out-of-order media chunk" }
+        val length = minOf(header.chunkSize.toLong(), remaining).toInt() + CHUNK_OVERHEAD
+        return ByteArray(length).also(file::readFully)
+    }
 
     data class Header(val chunkSize: Int, val totalSize: Long, val digest: ByteArray) {
         val size: Long get() = HEADER_SIZE

@@ -31,7 +31,8 @@ object Socks5Socket {
      */
     private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
-    fun connect(proxyPort: Int, onionAddress: String, onionPort: Int, timeoutMillis: Int = 30_000): Socket {
+    /** A first connection to an onion service (descriptor fetch plus rendezvous) can be slow. */
+    fun connect(proxyPort: Int, onionAddress: String, onionPort: Int, timeoutMillis: Int = 90_000): Socket {
         require(proxyPort in 1..65535 && onionPort in 1..65535)
         require(Limits.validOnionAddress(onionAddress))
         val socket = Socket()

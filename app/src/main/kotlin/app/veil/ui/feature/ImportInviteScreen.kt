@@ -103,9 +103,9 @@ fun ImportInviteScreen(viewModel: ChatViewModel) {
             }
 
             Text(
-                "Connecting grants this device Tor access to the sender and stores their keys. It " +
-                    "happens on its own: nothing is waiting for the other side to approve. Compare " +
-                    "the 60-digit safety number afterwards before sending anything sensitive.",
+                "Connecting grants this device Tor access to the sender and stores their keys. Their " +
+                    "phone has to be online with Veil connected; it accepts automatically. Afterwards " +
+                    "you both compare the 60-digit safety number before you can chat.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

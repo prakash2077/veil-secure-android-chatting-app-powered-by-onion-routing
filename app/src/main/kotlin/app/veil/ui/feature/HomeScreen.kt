@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +53,7 @@ import app.veil.ui.ChatViewModel
 import app.veil.ui.Screen
 import app.veil.ui.theme.Motion
 import app.veil.ui.widget.Monogram
+import app.veil.ui.widget.PairingCard
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -90,8 +92,10 @@ fun HomeScreen(viewModel: ChatViewModel) {
         ConnectionBanner(
             visible = status.tor != "on" || status.lastError != null,
             status = status,
-            onConnect = viewModel::startTor
+            onConnect = viewModel::startTor,
+            onDismiss = viewModel::dismissError
         )
+        PairingCard(status, onCancel = viewModel::cancelPairing)
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AnimatedContent(
@@ -174,7 +178,12 @@ private fun HomeTopBar(onContacts: () -> Unit, onSettings: () -> Unit) {
 
 /** Replaces the permanent connection card: only visible while Tor is unusable. */
 @Composable
-private fun ConnectionBanner(visible: Boolean, status: EngineStatus, onConnect: () -> Unit) {
+private fun ConnectionBanner(
+    visible: Boolean,
+    status: EngineStatus,
+    onConnect: () -> Unit,
+    onDismiss: () -> Unit
+) {
     AnimatedVisibility(
         visible = visible,
         modifier = Modifier.fillMaxWidth(),
@@ -196,6 +205,7 @@ private fun ConnectionBanner(visible: Boolean, status: EngineStatus, onConnect: 
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
                         when {
+                            status.tor == "on" -> "Something needs attention"
                             status.tor == "starting" && status.torProgress > 0 ->
                                 "Connecting to Tor… ${status.torProgress}%"
                             status.tor == "starting" -> "Connecting to Tor…"
@@ -218,7 +228,9 @@ private fun ConnectionBanner(visible: Boolean, status: EngineStatus, onConnect: 
                         )
                     }
                 }
-                if (status.tor != "starting") {
+                if (status.tor == "on") {
+                    TextButton(onClick = onDismiss) { Text("Dismiss") }
+                } else if (status.tor != "starting") {
                     Button(onClick = onConnect) { Text("Connect") }
                 }
             }

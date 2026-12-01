@@ -79,6 +79,8 @@ class MessengerEngine(
     private val pendingAcks = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val outgoingMutex = Mutex()
     private val unknownPreKeyTimes = ArrayDeque<Long>()
+    /** Serializes every change to the pairing attempt: import, retry, cancel and expiry. */
+    private val pairingMutex = Mutex()
     private val outgoingScope = object : HandlerContext.OutgoingScope {
         override suspend fun send(
             userId: String,
@@ -92,6 +94,7 @@ class MessengerEngine(
     }
     private val status = MutableStateFlow(EngineStatus())
     private var pairingSilenceReported = false
+    @Volatile private var pairingRequestSent = false
     override val identity: IdentityRepository get() = identityRepo
     override val contacts: ContactRepository get() = contactRepo
     override val messages: MessageRepository get() = messageRepo
@@ -107,7 +110,7 @@ class MessengerEngine(
     val state: StateFlow<EngineStatus> = status.asStateFlow()
 
     init {
-        featureRegistry.register(PairingHandler(this) { encoded -> importInvite(encoded) })
+        featureRegistry.register(PairingHandler(this))
         featureRegistry.register(DirectHandler(this))
         featureRegistry.register(MediaHandler(this))
         featureRegistry.register(GroupHandler(
@@ -131,6 +134,7 @@ class MessengerEngine(
             torProgress = status.value.torProgress,
             torSummary = status.value.torSummary
         )
+        refreshPairingStatus()
         transport.listener = ::receive
         transport.start()
         VeilLog.i(
@@ -140,6 +144,16 @@ class MessengerEngine(
         contacts.contacts.value.forEach { transport.connect(it.card()) }
         scope.launch { resumePairing() }
         scope.launch { maintainConnections() }
+        // A pairing request goes out the moment its socket comes up, not at the next retry tick.
+        scope.launch {
+            var wasConnected = false
+            transport.states.collect { peers ->
+                val pending = status.value.pairing
+                val connected = pending != null && peers[pending.userId]?.connected == true
+                if (connected && !wasConnected) scope.launch { resumePairing() }
+                wasConnected = connected
+            }
+        }
         scope.launch {
             transport.states.collect { peers -> status.value = status.value.copy(peers = peers) }
         }
@@ -224,21 +238,6 @@ class MessengerEngine(
         invites.encode(invite)
     }
 
-    /**
-     * Connects and waits for the socket to come up. Sending straight after [PeerTransport.connect]
-     * raced the asynchronous dial, so a pairing request reported "not delivered" while the socket
-     * appeared moments later and the frame was never written.
-     */
-    private suspend fun connectAndWait(card: ContactCard, timeoutMs: Long = 20_000): Boolean {
-        transport.connect(card)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (transport.isConnected(card.userId)) return true
-            delay(250)
-        }
-        return transport.isConnected(card.userId)
-    }
-
     suspend fun importInvite(encoded: String) = withContext(Dispatchers.IO) {
         if (status.value.tor != "on") {
             VeilLog.w(
@@ -247,77 +246,66 @@ class MessengerEngine(
             )
         }
         require(status.value.tor == "on") { "Tor is not connected" }
-        cleanupExpiredInvites()
-        val invite = invites.decode(encoded)
-        val remoteId = invite.payload.card.userId
-        VeilLog.i(
-            VeilLog.ENGINE,
-            "invite decoded for ${VeilLog.onion(invite.payload.card.onionAddress)}"
-        )
-        // A pairing that never completed used to block every later invite forever. Abandon it when
-        // it is old, or when the user is importing a different person's invite, instead of refusing.
-        val pending = invites.pendingInvite()
-        if (pending != null || invites.pairingLocal() != null) {
-            val differentPerson = pending != null && pending.payload.card.userId != remoteId
-            if (differentPerson || pairingIsStale()) {
-                VeilLog.w(
-                    VeilLog.ENGINE,
-                    if (differentPerson) "abandoning a pairing for a different contact"
-                    else "abandoning a pairing that never completed"
-                )
-                cancelPairing()
+        pairingMutex.withLock {
+            cleanupExpiredInvites()
+            val invite = invites.decode(encoded)
+            val card = invite.payload.card
+            val remoteId = card.userId
+            val local = identity.requireIdentity()
+            VeilLog.i(VeilLog.ENGINE, "invite decoded for ${VeilLog.onion(card.onionAddress)}")
+            require(remoteId != local.userId && card.onionAddress != local.onionAddress) {
+                "This is your own invite. Send it to the person you want to add."
+            }
+            require(contacts.get(remoteId) == null) { "This contact is already paired" }
+            require(contacts.contacts.value.none { it.onionAddress == card.onionAddress }) {
+                "That onion address already belongs to another contact"
+            }
+            val pending = invites.pendingInvite()
+            if (pending != null && pending.payload.inviteId == invite.payload.inviteId &&
+                invites.pairingLocal() != null
+            ) {
+                // The same link again: keep the session the inviter may already have answered.
+                VeilLog.i(VeilLog.ENGINE, "this invite is already being paired; retrying now")
             } else {
-                throw IllegalStateException(
-                    "A pairing with this contact is already in progress. Cancel it and try again."
-                )
+                if (pending != null || invites.pairingLocal() != null) {
+                    VeilLog.w(VeilLog.ENGINE, "replacing an unfinished pairing with the new invite")
+                    cancelPairingLocked()
+                }
+                preparePairing(encoded, invite)
             }
         }
-        require(contacts.get(remoteId) == null) { "This contact is already paired" }
-        invites.savePending(encoded)
-        pairingSilenceReported = false
-        var inboundKey: String? = null
+        scope.launch { resumePairing() }
+        Unit
+    }
+
+    private fun preparePairing(encoded: String, invite: SignedInvite) {
+        val remoteId = invite.payload.card.userId
         try {
             clientAuth.install(
                 invite.payload.card.onionAddress,
                 Encoding.decodeBase32(invite.payload.torClientAuthPrivate),
                 "out:$remoteId"
             )
+            // Never installed locally: an authorization entry for our own onion service is useless,
+            // and a second one makes tor reject its configuration.
             val (_, torPrivate) = VeilCrypto.torClientAuthKeyPair()
-            inboundKey = "in:$remoteId"
-            clientAuth.install(identity.requireIdentity().onionAddress!!, torPrivate, inboundKey)
             val card = invites.createLocalCard()
-            invites.savePairingLocal(
-                InviteManager.PairingLocalState(card, Encoding.base32(torPrivate), inboundKey)
-            )
             sessions.initiate(invite.payload.card)
-            VeilLog.i(VeilLog.ENGINE, "session prepared for invite; connecting to invitee onion")
-            connectAndWait(invite.payload.card)
-            val payload = PairingRequestPayload(
-                invite.payload.inviteId,
-                invite.payload.pairingSecret,
-                Encoding.base32(torPrivate),
-                card
+            invites.savePending(encoded)
+            invites.savePairingLocal(
+                InviteManager.PairingLocalState(card, Encoding.base32(torPrivate), "in:$remoteId")
             )
-            val sent = send(
-                remoteId,
-                Envelope.TYPE_PAIRING_REQUEST,
-                Signing.payload(payload, PairingRequestPayload.serializer())
-            )
-            if (sent) {
-                VeilLog.i(VeilLog.ENGINE, "pairing request sent; waiting for the peer to answer")
-            } else {
-                VeilLog.w(
-                    VeilLog.ENGINE,
-                    "pairing request could not be delivered now; it is retried while the invite is open"
-                )
-            }
+            pairingSilenceReported = false
+            pairingRequestSent = false
+            status.value = status.value.copy(lastError = null)
+            refreshPairingStatus()
         } catch (error: Exception) {
             VeilLog.e(VeilLog.ENGINE, "could not start pairing", error)
             runCatching { clientAuth.revoke("out:$remoteId") }
-            inboundKey?.let { runCatching { clientAuth.revoke(it) } }
             invites.clearPending()
             invites.clearPairingLocal()
             store.deleteUnknownState(remoteId)
+            refreshPairingStatus()
             throw error
         }
     }
@@ -328,9 +316,12 @@ class MessengerEngine(
         require(transport.isConnected(contactId)) { "Contact is offline" }
         MessageRepository.validateBody(body)
         val conversationId = app.veil.data.ConversationRecord.directId(contactId)
-        val payload = ChatPayload(conversationId, body)
+        // On the wire a direct conversation is named after its sender; that is also the name the
+        // recipient stores it under. All direct traffic shares that one counter sequence.
+        val wireId = wireConversationId()
+        val payload = ChatPayload(wireId, body)
         withOutgoingLock { scope ->
-            val counter = messages.nextOutgoingCounter(identity.requireIdentity().userId, conversationId)
+            val counter = messages.nextOutgoingCounter(identity.requireIdentity().userId, wireId)
             val messageId = UUID.randomUUID().toString()
             messages.insertOutgoing(conversationId, identity.requireIdentity().userId, body, counter, messageId)
             val sent = scope.send(
@@ -345,8 +336,11 @@ class MessengerEngine(
         val contact = contacts.require(contactId)
         require(contact.verified && transport.isConnected(contactId))
         require(messages.messages(app.veil.data.ConversationRecord.directId(contactId)).value.any { it.id == targetMessageId })
-        val payload = ReactionPayload(targetMessageId, emoji, app.veil.data.ConversationRecord.directId(contactId))
-        send(contactId, Envelope.TYPE_REACTION, Signing.payload(payload, ReactionPayload.serializer()))
+        MediaRepository.validateEmoji(emoji)
+        val payload = ReactionPayload(targetMessageId, emoji, wireConversationId())
+        val sent = send(contactId, Envelope.TYPE_REACTION, Signing.payload(payload, ReactionPayload.serializer()))
+        if (sent) media.addReaction(targetMessageId, identity.requireIdentity().userId, emoji)
+        sent
     }
 
     suspend fun sendMedia(contactId: String, uri: Uri, caption: String): Boolean = withContext(Dispatchers.IO) {
@@ -357,9 +351,10 @@ class MessengerEngine(
         )
         val localId = identity.requireIdentity().userId
         val messageId = UUID.randomUUID().toString()
-        val metaPayload = Signing.payload(prepared.meta, MediaMetaPayload.serializer())
+        val wireId = wireConversationId()
+        val metaPayload = Signing.payload(prepared.meta.copy(conversationId = wireId), MediaMetaPayload.serializer())
         val metaSent = withOutgoingLock { scope ->
-            val counter = messages.nextOutgoingCounter(localId, prepared.meta.conversationId)
+            val counter = messages.nextOutgoingCounter(localId, wireId)
             messages.insertOutgoing(prepared.meta.conversationId, localId, caption, counter, messageId, allowBlank = true)
             media.attachToMessage(messageId, prepared.meta.attachmentId)
             scope.send(contactId, Envelope.TYPE_MEDIA_META, metaPayload, messageId, counter)
@@ -413,9 +408,12 @@ class MessengerEngine(
         val group = groups.require(groupId)
         require(group.state == GroupRecord.ACTIVE)
         require(messages.messages(groupId).value.any { it.id == targetMessageId })
-        groupHandler.send(groupId, GroupPlaintext.TYPE_GROUP_REACTION, Signing.payload(
+        MediaRepository.validateEmoji(emoji)
+        val sent = groupHandler.send(groupId, GroupPlaintext.TYPE_GROUP_REACTION, Signing.payload(
             ReactionPayload(targetMessageId, emoji), ReactionPayload.serializer()
         ), expectAck = false).delivered
+        if (sent) media.addReaction(targetMessageId, identity.requireIdentity().userId, emoji)
+        sent
     }
 
     suspend fun sendGroupMedia(groupId: String, uri: Uri, caption: String): Boolean = withContext(Dispatchers.IO) {
@@ -459,43 +457,60 @@ class MessengerEngine(
 
     fun verifyContact(contactId: String) = contacts.markVerified(contactId)
 
-    fun deleteContact(contactId: String) {
-        val contact = contacts.get(contactId) ?: return
+    suspend fun deleteContact(contactId: String) = withContext(Dispatchers.IO) {
+        val contact = contacts.get(contactId) ?: return@withContext
+        val conversationId = app.veil.data.ConversationRecord.directId(contactId)
         transport.disconnect(contactId)
         clientAuth.revoke(contact.torAuthKey)
         clientAuth.revoke(contact.inboundAuthKey)
+        // Encrypted files and cached transcripts do not go away with the database cascade.
+        media.deleteForConversation(conversationId)
+        messages.deleteConversation(conversationId)
         contacts.delete(contactId)
-        notifications.cancelConversation(app.veil.data.ConversationRecord.directId(contactId))
+        notifications.cancelConversation(conversationId)
     }
 
-    private suspend fun receive(senderId: String, frame: WireFrame.Decoded) {
+    private suspend fun receive(senderId: String, frame: WireFrame.Decoded, authenticated: () -> Unit): Boolean {
         var failing = "frame"
-        try {
+        var verified = false
+        val hadSession = sessions.hasSession(senderId)
+        return try {
             require(Limits.validUserId(senderId) && Encoding.base64Url(frame.senderId) == senderId)
+            require(senderId != identity.requireIdentity().userId) { "Frame claims to come from this device" }
             val unknown = contacts.get(senderId) == null
             if (unknown && frame.kind == app.veil.protocol.WireFrame.PREKEY) {
                 require(tryAcquireUnknownPreKey()) { "Unknown prekey rate limit" }
             }
             val plaintext = sessions.decrypt(senderId, frame)
             require(plaintext.size <= Limits.MAX_FRAME_BYTES)
+            require(sessions.identityMatches(senderId)) { "Sender id does not match its identity key" }
             val envelope = CanonicalJson.json.decodeFromString(Envelope.serializer(), String(plaintext, Charsets.UTF_8))
             failing = envelope.type
             require(envelope.senderId == senderId && envelope.isValid(System.currentTimeMillis()))
             verifyEnvelopeSignature(envelope)
             require(envelope.scope == scopeFor(envelope.type, envelope.payload, identity.requireIdentity().userId))
+            verified = true
+            authenticated()
             val handler = registry.handler(envelope.type) ?: error("Unsupported message type")
             handler.handle(envelope)
+            true
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             // A handler that fails used to disconnect without a trace, so a peer that refused a
             // pairing looked identical to one that was offline.
             VeilLog.e(VeilLog.ENGINE, "inbound $failing from ${VeilLog.onion(senderId)} failed", error)
-            if (contacts.get(senderId) == null) {
+            val known = contacts.get(senderId) != null
+            val pairingPeer = runCatching { invites.pendingInvite()?.payload?.card?.userId }.getOrNull() == senderId
+            // Only discard state this frame created. Anyone can claim a sender id, so a bad frame
+            // must not be able to destroy a session that already existed.
+            if (!known && !pairingPeer && !hadSession) {
                 store.deleteUnknownState(senderId)
                 preKeys.ensureSupply()
             }
-            transport.disconnect(senderId)
+            // An authenticated contact keeps its connection (for example a message sent before this
+            // side verified it). The peer we are pairing with may ping before its accept arrives.
+            (verified && known) || (pairingPeer && !verified && failing != "frame")
         }
     }
 
@@ -533,6 +548,8 @@ class MessengerEngine(
         messageId: String = UUID.randomUUID().toString(),
         counter: Long? = null
     ): Boolean {
+        // Encrypting for a peer that is not there only burns ratchet keys and counters.
+        if (!transport.isConnected(userId)) return false
         val local = identity.requireIdentity()
         val scope = scopeFor(type, payload, userId)
         val allocatedCounter = counter ?: messages.nextOutgoingCounter(local.userId, scope)
@@ -578,6 +595,26 @@ class MessengerEngine(
     override suspend fun <T> withOutgoingLock(block: suspend (HandlerContext.OutgoingScope) -> T): T =
         outgoingMutex.withLock { block(outgoingScope) }
     override fun disconnect(userId: String) = transport.disconnect(userId)
+    override fun pairingEnded() {
+        pairingSilenceReported = false
+        pairingRequestSent = false
+        status.value = status.value.copy(lastError = null)
+        refreshPairingStatus()
+    }
+
+    fun dismissError() {
+        status.value = status.value.copy(lastError = null)
+    }
+
+    private fun wireConversationId(): String =
+        app.veil.data.ConversationRecord.directId(identity.requireIdentity().userId)
+
+    private fun refreshPairingStatus() {
+        val card = runCatching { invites.pendingInvite()?.payload?.card }.getOrNull()
+        status.value = status.value.copy(
+            pairing = card?.let { PairingStatus(it.userId, it.displayName, pairingRequestSent) }
+        )
+    }
 
     private fun tryAcquireUnknownPreKey(): Boolean = synchronized(unknownPreKeyTimes) {
         val cutoff = System.currentTimeMillis() - 60_000L
@@ -603,80 +640,100 @@ class MessengerEngine(
             invites.clearPending()
             invites.clearPairingLocal()
             store.deleteUnknownState(expired.payload.card.userId)
+            pairingEnded()
+            reportError(
+                "The invite from ${expired.payload.card.displayName} expired before they answered. " +
+                    "Ask for a new link."
+            )
         }
-    }
-
-    /** True when a pairing attempt has been open longer than it can plausibly need. */
-    private fun pairingIsStale(): Boolean {
-        val started = invites.pairingStartedAt() ?: return true
-        return System.currentTimeMillis() - started > PAIRING_STALE_MS
-    }
-
-    suspend fun pairingInProgress(): Boolean = withContext(Dispatchers.IO) {
-        invites.pendingInvite() != null || invites.pairingLocal() != null
     }
 
     /**
      * Drops a pairing attempt and everything it installed. Safe to call when nothing is pending; the
-     * invite used for the attempt stays consumed, so a new link is needed after cancelling.
+     * invite used for the attempt may already be consumed, so a new link is needed after cancelling.
      */
     suspend fun cancelPairing() = withContext(Dispatchers.IO) {
-        val pending = invites.pendingInvite()
+        pairingMutex.withLock { cancelPairingLocked() }
+    }
+
+    private fun cancelPairingLocked() {
+        // Read the raw record: an expired invite must still be cancellable.
+        val pending = runCatching { invites.pendingInvite() ?: invites.expiredPendingInvite() }.getOrNull()
         val local = invites.pairingLocal()
         val remoteId = pending?.payload?.card?.userId
         runCatching { invites.clearPending() }
         runCatching { invites.clearPairingLocal() }
         runCatching { invites.clearPairingStartedAt() }
         remoteId?.let { id ->
-            runCatching { clientAuth.revoke("out:$id") }
-            local?.let { runCatching { clientAuth.revoke(it.inboundAuthKey) } }
-            runCatching { store.deleteUnknownState(id) }
+            if (contacts.get(id) == null) {
+                runCatching { clientAuth.revoke("out:$id") }
+                local?.let { runCatching { clientAuth.revoke(it.inboundAuthKey) } }
+                runCatching { transport.disconnect(id) }
+                runCatching { store.deleteUnknownState(id) }
+            }
         }
-        pairingSilenceReported = false
+        pairingEnded()
         VeilLog.i(VeilLog.ENGINE, "pairing attempt cancelled")
     }
 
+    /**
+     * Sends the pairing request, dialing first when needed. It repeats until the peer answers or the
+     * invite expires: the other phone may be asleep or its onion service not yet reachable.
+     */
     private suspend fun resumePairing() {
-        val pending = invites.pendingInvite() ?: return
-        val local = invites.pairingLocal() ?: return
-        reportPairingSilence(pending)
-        if (contacts.get(pending.payload.card.userId) != null) {
-            invites.clearPending(); invites.clearPairingLocal(); return
-        }
-        if (pairingIsStale()) {
-            VeilLog.w(VeilLog.ENGINE, "pairing attempt expired after retrying for minutes")
-            cancelPairing()
-            return
-        }
-        runCatching {
-            if (!sessions.hasSession(pending.payload.card.userId)) sessions.initiate(pending.payload.card)
-            connectAndWait(pending.payload.card)
+        if (status.value.tor != "on" || !pairingMutex.tryLock()) return
+        try {
+            runCatching { cleanupExpiredInvites() }
+            val pending = invites.pendingInvite() ?: return
+            val local = invites.pairingLocal() ?: return
+            val card = pending.payload.card
+            if (contacts.get(card.userId) != null) {
+                invites.clearPending()
+                invites.clearPairingLocal()
+                pairingEnded()
+                return
+            }
+            reportPairingSilence(pending)
+            refreshPairingStatus()
+            if (!sessions.hasSession(card.userId)) sessions.initiate(card)
+            if (!transport.isConnected(card.userId)) {
+                transport.connect(card)
+                return
+            }
             val payload = PairingRequestPayload(
                 pending.payload.inviteId, pending.payload.pairingSecret,
-                Encoding.base32(Encoding.decodeBase32(local.torAuthPrivate)), local.card
+                local.torAuthPrivate, local.card
             )
-            send(pending.payload.card.userId, Envelope.TYPE_PAIRING_REQUEST,
-                Signing.payload(payload, PairingRequestPayload.serializer()))
-        }.onFailure {
-            VeilLog.w(VeilLog.ENGINE, "pairing retry could not reach the peer yet", it)
+            if (send(card.userId, Envelope.TYPE_PAIRING_REQUEST,
+                    Signing.payload(payload, PairingRequestPayload.serializer()))
+            ) {
+                VeilLog.i(VeilLog.ENGINE, "pairing request sent; waiting for the peer to answer")
+                // The answer may already have ended the pairing while this frame was being written.
+                if (invites.pendingInvite() != null) {
+                    pairingRequestSent = true
+                    refreshPairingStatus()
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            VeilLog.w(VeilLog.ENGINE, "pairing retry could not reach the peer yet", error)
+        } finally {
+            pairingMutex.unlock()
         }
     }
 
-    /**
-     * A peer on an older build (or one that cannot answer) never said anything, so the screen sat on
-     * "waiting" with no explanation. Say so once, while the retries continue.
-     */
+    /** Explains a long wait once, while the retries continue. */
     private fun reportPairingSilence(pending: SignedInvite) {
         if (pairingSilenceReported) return
         val started = invites.pairingStartedAt() ?: return
-        val waited = System.currentTimeMillis() - started
-        if (waited < PAIRING_NO_ANSWER_MS) return
+        if (System.currentTimeMillis() - started < PAIRING_NO_ANSWER_MS) return
         pairingSilenceReported = true
         val name = pending.payload.card.displayName
-        VeilLog.w(VeilLog.ENGINE, "no pairing answer from the peer after ${waited / 1000}s")
+        VeilLog.w(VeilLog.ENGINE, "no pairing answer from the peer yet")
         reportError(
-            "No answer from $name after ${waited / 1000} seconds. Their Veil may be an older " +
-                "version, or the link is no longer usable — ask for a new link."
+            "No answer from $name yet. Both phones need Veil open and connected to Tor. " +
+                "Veil keeps trying until the invite expires."
         )
     }
 
@@ -684,13 +741,16 @@ class MessengerEngine(
         while (scope.isActive && status.value.running) {
             delay(15_000)
             if (status.value.tor != "on") continue
-            runCatching { cleanupExpiredInvites() }
-            resumePairing()
-            contacts.contacts.value.filterNot { transport.isConnected(it.userId) }.forEach { transport.connect(it.card()) }
-            contacts.contacts.value.filter { transport.isConnected(it.userId) }.forEach { contact ->
-                runCatching {
+            scope.launch { resumePairing() }
+            runCatching {
+                contacts.contacts.value.filterNot { transport.isConnected(it.userId) }
+                    .forEach { transport.connect(it.card()) }
+                contacts.contacts.value.filter { transport.isConnected(it.userId) }.forEach { contact ->
                     send(contact.userId, Envelope.TYPE_PING, kotlinx.serialization.json.JsonObject(emptyMap()))
                 }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                VeilLog.w(VeilLog.ENGINE, "connection maintenance failed", it)
             }
         }
     }
@@ -699,9 +759,6 @@ class MessengerEngine(
         get() = featureRegistry.handler(Envelope.TYPE_GROUP_INVITE) as GroupHandler
 
     private companion object {
-        /** How long a pairing attempt stays open before it is abandoned. */
-        const val PAIRING_STALE_MS = 3 * 60_000L
-
         /** How long to retry before telling the user that the other device is not answering. */
         const val PAIRING_NO_ANSWER_MS = 75_000L
     }

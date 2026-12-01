@@ -33,7 +33,7 @@ send fails instead of queueing on a server. See [Limitations](#limitations).
 - **Direct chat** between two devices, with no account, registration, or directory.
 - **Private groups** of up to eight members, relayed by the group owner.
 - **Signal Protocol** double ratchet with mandatory Kyber prekeys; no plaintext fallback.
-- **Per-contact onion client authorization** — an onion address alone is not enough to connect.
+- **Authenticated pairing and sessions** - onion client-authorization keys are exchanged but not yet enforced by the onion service, so anyone who knows an address can open a connection; every frame must still authenticate.
 - **Pairing invites** as signed, expiring, single-use `veil://` links plus 60-digit safety-number
   verification.
 - **Encrypted media**: images, GIFs, and videos sent as authenticated, digest-verified chunks.

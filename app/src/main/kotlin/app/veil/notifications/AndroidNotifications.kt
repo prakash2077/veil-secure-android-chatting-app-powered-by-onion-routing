@@ -130,6 +130,41 @@ class AndroidNotifications(
         }
     }
 
+    override fun notifyContactAdded(userId: String, displayName: String) {
+        if (!manager.areNotificationsEnabled()) {
+            VeilLog.w(VeilLog.NOTIFICATIONS, "notifications are blocked; dropped new-contact notification")
+            return
+        }
+        val conversationId = "direct:$userId"
+        val open = PendingIntent.getActivity(
+            context, notificationId(conversationId),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // The lock screen learns only that something happened, never who connected.
+        val public = NotificationCompat.Builder(context, MESSAGE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_veil)
+            .setContentTitle("Veil")
+            .setContentText("New contact")
+            .build()
+        manager.notify(
+            notificationId(conversationId),
+            NotificationCompat.Builder(context, MESSAGE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_veil)
+                .setColor(0xFF2F6B57.toInt())
+                .setContentTitle("$displayName used your invite")
+                .setContentText("Compare safety numbers in Contacts before chatting.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(public)
+                .build()
+        )
+    }
+
     override fun cancelConversation(conversationId: String) {
         synchronized(history) { history.remove(conversationId) }
         manager.cancel(notificationId(conversationId))

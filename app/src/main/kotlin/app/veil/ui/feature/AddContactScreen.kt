@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.veil.ui.ChatViewModel
+import app.veil.ui.widget.PairingCard
 import app.veil.ui.widget.ScreenTopBar
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -34,7 +35,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 fun AddContactScreen(viewModel: ChatViewModel) {
     var pasted by remember { mutableStateOf("") }
     val busy by viewModel.busy.collectAsStateWithLifecycle()
-    val pairingPending by viewModel.pairingPending.collectAsStateWithLifecycle()
+    val status by viewModel.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.takeIf { it.isNotBlank() }?.let(viewModel::importInvite)
@@ -89,16 +90,9 @@ fun AddContactScreen(viewModel: ChatViewModel) {
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (pairingPending) {
-                Text(
-                    "A pairing attempt is still open. If it never finished, cancel it and use a " +
-                        "fresh link — an invite works only once.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-                TextButton(onClick = viewModel::cancelPairing, enabled = !busy) {
-                    Text("Cancel pending pairing")
-                }
+            PairingCard(status, onCancel = viewModel::cancelPairing)
+            status.lastError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
 
             if (preview != null) {

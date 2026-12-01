@@ -14,11 +14,7 @@ class MediaChunkReader(prepared: MediaSender.PreparedMedia) {
     fun read(index: Int): ByteArray {
         require(index in 0 until chunkCount)
         access.seek(MediaCrypto.recordOffset(header.size, header.chunkSize, index))
-        val storedIndex = access.readInt()
-        require(storedIndex == index)
-        val length = access.readInt()
-        require(length in 40..header.chunkSize + 40)
-        return ByteArray(length).also(access::readFully)
+        return MediaCrypto.readStoredChunk(access, header, index)
     }
 
     fun close() = access.close()

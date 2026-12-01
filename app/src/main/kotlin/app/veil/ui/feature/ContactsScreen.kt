@@ -38,6 +38,7 @@ import app.veil.data.ConversationRecord
 import app.veil.ui.ChatViewModel
 import app.veil.ui.Screen
 import app.veil.ui.widget.Monogram
+import app.veil.ui.widget.PairingCard
 import app.veil.ui.widget.ScreenTopBar
 
 @Composable
@@ -75,6 +76,19 @@ fun ContactsScreen(viewModel: ChatViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
+        }
+
+        PairingCard(status, onCancel = viewModel::cancelPairing)
+        status.lastError?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+            TextButton(onClick = viewModel::dismissError, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("Dismiss")
+            }
         }
 
         if (contacts.isEmpty()) {

@@ -1,7 +1,6 @@
 package app.veil.engine
 
 import app.veil.crypto.SignalSessionManager
-import app.veil.crypto.VeilCrypto
 import app.veil.data.ContactRepository
 import app.veil.data.GroupRepository
 import app.veil.data.IdentityRepository
@@ -12,7 +11,6 @@ import app.veil.net.PeerTransport
 import app.veil.net.TorClientAuth
 import app.veil.notifications.NotificationPresenter
 import app.veil.protocol.Envelope
-import app.veil.protocol.Signing
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
@@ -34,6 +32,8 @@ interface HandlerContext {
     fun acceptControl(envelope: Envelope): Boolean
     /** Reports a user-visible failure, such as a peer refusing the pairing request. */
     fun reportError(message: String)
+    /** Called when the pairing this device started has ended, successfully or not. */
+    fun pairingEnded()
     suspend fun <T> withOutgoingLock(block: suspend (OutgoingScope) -> T): T
     fun disconnect(userId: String)
 
@@ -54,7 +54,4 @@ suspend fun HandlerContext.sendSigned(
     type: String,
     payload: JsonObject,
     messageId: String = UUID.randomUUID().toString()
-): Boolean {
-    val local = identity.requireIdentity()
-    return send(userId, type, payload, messageId)
-}
+): Boolean = send(userId, type, payload, messageId)

@@ -1,5 +1,6 @@
 package app.veil.engine
 
+import app.veil.crypto.GroupKeySeal
 import app.veil.crypto.VeilCrypto
 import app.veil.data.AttachmentRecord
 import app.veil.data.ContactRecord
@@ -29,7 +30,6 @@ import org.signal.libsignal.protocol.ecc.ECPublicKey
 import org.signal.libsignal.protocol.groups.GroupCipher
 import org.signal.libsignal.protocol.groups.GroupSessionBuilder
 import org.signal.libsignal.protocol.message.SenderKeyDistributionMessage
-import org.signal.libsignal.protocol.message.SenderKeyMessage
 import kotlinx.coroutines.CompletableDeferred
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -172,9 +172,16 @@ class GroupHandler(
 
     fun leaveLocally(groupId: String) {
         val group = context.groups.require(groupId)
-        purgeGroupSenderKeys(group)
-        context.groups.remove(group.id)
+        removeGroup(group)
         context.notifications.cancelConversation(group.id)
+    }
+
+    /** Leaves nothing behind: sender keys, encrypted files, cached transcript and records. */
+    private fun removeGroup(group: GroupRecord) {
+        purgeGroupSenderKeys(group)
+        context.media.deleteForConversation(group.id)
+        context.messages.deleteConversation(group.id)
+        context.groups.remove(group.id)
     }
 
     private suspend fun handleInvite(envelope: Envelope) {
@@ -313,10 +320,16 @@ class GroupHandler(
         require(group.ownerId == localId && group.state == GroupRecord.ACTIVE && group.epoch == payload.epoch)
         val sender = group.members.firstOrNull { it.userId == payload.senderId } ?: return
         require(sender.distributionId == payload.distributionId)
-        SenderKeyMessage(Encoding.decodeBase64Url(payload.ciphertext)).verifySignature(
-            IdentityKey(Encoding.decodeBase64Url(sender.identityKey)).publicKey
-        )
         if (!context.acceptControl(envelope)) return
+        // Decrypting authenticates the message (sender-key signature and the member's own
+        // signature), so nothing unverified is passed on.
+        val message = openGroupPlaintext(group, sender, payload)
+        // The owner is a member too: it reads the message before passing it on. A local failure
+        // (a storage quota, say) must not stop delivery to everyone else.
+        runCatching { deliver(group, sender, message) }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            app.veil.log.VeilLog.w(app.veil.log.VeilLog.ENGINE, "could not read a group message as its owner", it)
+        }
         val recipients = group.members.filter { it.userId != payload.senderId && it.userId != localId }
         val delivered = recipients.all { context.transport.isConnected(it.userId) } && recipients.all { recipient ->
             context.sendSigned(recipient.userId, Envelope.TYPE_GROUP_RELAY, Signing.payload(
@@ -344,8 +357,7 @@ class GroupHandler(
         if (!context.acceptControl(envelope)) return
         val remaining = group.members.filter { it.userId != envelope.senderId }
         if (remaining.size < 2) {
-            purgeGroupSenderKeys(group)
-            context.groups.remove(group.id)
+            removeGroup(group)
             context.sendSigned(envelope.senderId, Envelope.TYPE_GROUP_REMOVED, Signing.payload(
                 GroupRemovedPayload(group.id, group.epoch + 1, "The group was disbanded"), GroupRemovedPayload.serializer()
             ))
@@ -354,10 +366,13 @@ class GroupHandler(
         context.sendSigned(envelope.senderId, Envelope.TYPE_GROUP_REMOVED, Signing.payload(
             GroupRemovedPayload(group.id, group.epoch + 1, "You left the group"), GroupRemovedPayload.serializer()
         ))
-        context.groups.replaceMembers(group.id, group.epoch + 1, remaining)
-        val pending = context.groups.require(group.id)
+        // Every sender key belongs to one epoch; keeping the old ids would mark the new one ready
+        // before anyone had issued a fresh key.
+        purgeGroupSenderKeys(group)
+        context.groups.replaceMembers(group.id, group.epoch + 1, remaining.map { it.copy(distributionId = "") })
         val distribution = GroupSessionBuilder(store).create(context.identity.requireIdentity().signalAddress(), UUID.randomUUID())
         context.groups.setDistributionId(group.id, localId, distribution.distributionId.toString())
+        val pending = context.groups.require(group.id)
         pending.members.filter { it.userId != localId }.forEach { member ->
             context.sendSigned(member.userId, Envelope.TYPE_GROUP_INVITE, Signing.payload(
                 GroupInvitePayload(group.id, group.name, localId, group.epoch + 1, pending.members), GroupInvitePayload.serializer()
@@ -370,14 +385,15 @@ class GroupHandler(
         val payload = CanonicalJson.json.decodeFromJsonElement(GroupRemovedPayload.serializer(), envelope.payload)
         val group = context.groups.get(payload.groupId) ?: return
         require(group.ownerId == envelope.senderId && payload.epoch > group.epoch)
-        if (context.acceptControl(envelope)) {
-            purgeGroupSenderKeys(group)
-            context.groups.remove(group.id)
-        }
+        if (context.acceptControl(envelope)) removeGroup(group)
     }
 
     private suspend fun receiveGroupPlaintext(group: GroupRecord, relay: GroupRelayPayload) {
         val sender = group.members.firstOrNull { it.userId == relay.senderId } ?: return
+        deliver(group, sender, openGroupPlaintext(group, sender, relay))
+    }
+
+    private fun openGroupPlaintext(group: GroupRecord, sender: GroupMember, relay: GroupRelayPayload): GroupPlaintext {
         require(sender.distributionId == relay.distributionId)
         val cipher = GroupCipher(store, SignalProtocolAddress(sender.userId, app.veil.protocol.Limits.DEVICE_ID))
         val plaintext = cipher.decrypt(Encoding.decodeBase64Url(relay.ciphertext))
@@ -390,6 +406,10 @@ class GroupHandler(
             System.currentTimeMillis() + app.veil.protocol.Limits.MAX_CLOCK_SKEW_MILLIS)
         val signature = Encoding.decodeBase64Url(message.signature)
         check(VeilCrypto.verify(Signing.groupBytes(message.copy(signature = "")), signature, Encoding.decodeBase64Url(sender.signingKey)))
+        return message
+    }
+
+    private suspend fun deliver(group: GroupRecord, sender: GroupMember, message: GroupPlaintext) {
         when (message.type) {
             GroupPlaintext.TYPE_GROUP_CHAT -> receiveChat(group, sender, message)
             GroupPlaintext.TYPE_GROUP_REACTION -> receiveReaction(group, message)
@@ -476,10 +496,12 @@ class GroupHandler(
         UUID.fromString(payload.distributionId)
         val local = context.identity.requireIdentity()
         val aad = associatedData(group.id, group.epoch, sender.userId, local.userId)
-        val opened = local.signalIdentity.privateKey.open(Encoding.decodeBase64Url(payload.sealedKey), INFO, aad)
+        val opened = GroupKeySeal.open(
+            Encoding.decodeBase64Url(payload.sealedKey), local.signalIdentity.privateKey,
+            IdentityKey(Encoding.decodeBase64Url(sender.identityKey)).publicKey, aad
+        )
         val distribution = SenderKeyDistributionMessage(opened)
         require(distribution.distributionId.toString() == payload.distributionId)
-        require(distribution.signatureKey == IdentityKey(Encoding.decodeBase64Url(sender.identityKey)).publicKey)
         GroupSessionBuilder(store).process(SignalProtocolAddress(sender.userId, app.veil.protocol.Limits.DEVICE_ID), distribution)
         context.groups.setDistributionId(group.id, sender.userId, payload.distributionId)
     }
@@ -492,7 +514,10 @@ class GroupHandler(
     ) {
         val local = context.identity.requireIdentity()
         val aad = associatedData(group.id, group.epoch, local.userId, recipient.userId)
-        val sealed = ECPublicKey(Encoding.decodeBase64Url(recipient.identityKey)).seal(distribution.serialize(), INFO, aad)
+        val sealed = GroupKeySeal.seal(
+            distribution.serialize(), local.signalIdentity.privateKey,
+            ECPublicKey(Encoding.decodeBase64Url(recipient.identityKey)), aad
+        )
         context.sendSigned(destinationId, Envelope.TYPE_GROUP_KEYS, Signing.payload(
             GroupKeysPayload(group.id, group.epoch, local.userId, recipient.userId, distribution.distributionId.toString(), Encoding.base64Url(sealed)),
             GroupKeysPayload.serializer()
@@ -517,7 +542,6 @@ class GroupHandler(
     }
 
     companion object {
-        private val INFO = "veil-group-sender-key-v1".toByteArray(Charsets.UTF_8)
 
         fun associatedData(groupId: String, epoch: Int, senderId: String, recipientId: String): ByteArray {
             UUID.fromString(groupId)

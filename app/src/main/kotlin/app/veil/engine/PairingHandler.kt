@@ -1,25 +1,17 @@
 package app.veil.engine
 
-import app.veil.crypto.VeilCrypto
-import app.veil.data.AttachmentRecord
-import app.veil.data.ContactRecord
 import app.veil.data.ContactRepository
-import app.veil.data.ConversationRecord
-import app.veil.data.InviteManager
+import app.veil.log.VeilLog
 import app.veil.protocol.CanonicalJson
 import app.veil.protocol.ContactCard
 import app.veil.protocol.Encoding
 import app.veil.protocol.Envelope
 import app.veil.protocol.PairingAcceptPayload
 import app.veil.protocol.PairingRejectPayload
-import app.veil.log.VeilLog
 import app.veil.protocol.PairingRequestPayload
 import app.veil.protocol.Signing
 
-class PairingHandler(
-    private val context: HandlerContext,
-    private val importInvite: suspend (String) -> Unit
-) : FeatureHandler {
+class PairingHandler(private val context: HandlerContext) : FeatureHandler {
     override val types = setOf(
         Envelope.TYPE_PAIRING_REQUEST, Envelope.TYPE_PAIRING_ACCEPT, Envelope.TYPE_PAIRING_REJECT
     )
@@ -74,18 +66,22 @@ class PairingHandler(
         // again instead of failing, because the sender keeps resending until it hears back.
         if (context.contacts.get(envelope.senderId) != null) {
             VeilLog.w(VeilLog.ENGINE, "pairing retry for an existing contact; resending the accept")
+            context.acceptControl(envelope)
             answerAccept(envelope.senderId)
             return
+        }
+        // A card naming our own onion service, or another contact's, would plant a second Tor
+        // client-authorization entry for that address.
+        val local = context.identity.requireIdentity()
+        require(payload.card.userId != local.userId && payload.card.onionAddress != local.onionAddress) {
+            "A device cannot pair with itself"
+        }
+        require(context.contacts.contacts.value.none { it.onionAddress == payload.card.onionAddress }) {
+            "That onion address already belongs to another contact"
         }
         val torPrivate = Encoding.decodeBase32(payload.torClientAuthPrivate)
         require(torPrivate.size == 32)
         // Single-use check: the invite is marked consumed even though its key is not stored.
-        val consumedBy = context.invites.consumedBy(payload.inviteId)
-        if (consumedBy == envelope.senderId) {
-            VeilLog.w(VeilLog.ENGINE, "invite consumed by this sender; resending the accept")
-            answerAccept(envelope.senderId)
-            return
-        }
         context.invites.consume(payload.inviteId, payload.pairingSecret, envelope.senderId)
         val outboundAuthKey = "out:${envelope.senderId}"
         val inboundAuthKey = "in:${envelope.senderId}"
@@ -93,7 +89,7 @@ class PairingHandler(
         var contactAdded = false
         VeilLog.i(
             VeilLog.ENGINE,
-            "pairing request received for ${VeilLog.onion(payload.card.onionAddress)}; invite ${payload.inviteId}"
+            "pairing request received for ${VeilLog.onion(payload.card.onionAddress)}"
         )
         try {
             context.clientAuth.install(payload.card.onionAddress, torPrivate, outboundAuthKey)
@@ -105,17 +101,19 @@ class PairingHandler(
             contactAdded = true
             VeilLog.i(VeilLog.ENGINE, "pairing request accepted; contact stored")
             context.messages.ensureDirectConversation(contact)
+            context.acceptControl(envelope)
             context.invites.deleteInvite(payload.inviteId)
             runCatching { context.clientAuth.revoke(inviteAuthKey) }
         } catch (error: Exception) {
             VeilLog.e(VeilLog.ENGINE, "could not accept the pairing request", error)
-            if (!contactAdded) context.invites.releaseInvite(payload.inviteId)
-            runCatching { context.clientAuth.revoke(outboundAuthKey) }
-            runCatching { context.clientAuth.revoke(inboundAuthKey) }
+            if (!contactAdded) {
+                context.invites.releaseInvite(payload.inviteId)
+                runCatching { context.clientAuth.revoke(outboundAuthKey) }
+            }
             throw error
         }
+        context.notifications.notifyContactAdded(payload.card.userId, payload.card.displayName)
         answerAccept(envelope.senderId)
-        context.acceptControl(envelope)
     }
 
     /** Sends the accept, creating the response card on first use so a retry is byte-identical. */
@@ -134,7 +132,7 @@ class PairingHandler(
         }
     }
 
-    private suspend fun handleAccept(envelope: Envelope) {
+    private fun handleAccept(envelope: Envelope) {
         VeilLog.i(VeilLog.ENGINE, "pairing accept received from ${VeilLog.onion(envelope.senderId)}")
         val pending = context.invites.pendingInvite() ?: error("No pending invite")
         require(pending.payload.card.userId == envelope.senderId)
@@ -146,6 +144,8 @@ class PairingHandler(
         require(payload.card.userId == pending.payload.card.userId)
         require(payload.card.identityKey == pending.payload.card.identityKey)
         require(payload.card.signingKey == pending.payload.card.signingKey)
+        // The Tor credential installed for this attempt is for the invite's address.
+        require(payload.card.onionAddress == pending.payload.card.onionAddress)
         val local = context.invites.pairingLocal() ?: error("Missing local pairing state")
         val torPrivate = Encoding.decodeBase32(pending.payload.torClientAuthPrivate)
         val contact = context.contacts.add(
@@ -155,26 +155,29 @@ class PairingHandler(
         context.acceptControl(envelope)
         context.invites.clearPending()
         context.invites.clearPairingLocal()
+        context.pairingEnded()
         VeilLog.i(VeilLog.ENGINE, "pairing complete; contact available")
     }
 
-    private suspend fun handleReject(envelope: Envelope) {
+    private fun handleReject(envelope: Envelope) {
         val payload = CanonicalJson.json.decodeFromJsonElement(
             PairingRejectPayload.serializer(), envelope.payload
         )
         val pending = context.invites.pendingInvite()
-        require(pending == null || pending.payload.card.userId == envelope.senderId) {
+        require(pending != null && pending.payload.card.userId == envelope.senderId) {
             "Unexpected pairing rejection"
         }
-        VeilLog.e(VeilLog.ENGINE, "pairing refused by the peer: ${payload.code}")
+        VeilLog.e(VeilLog.ENGINE, "pairing refused by the peer: ${payload.code.take(32)}")
+        runCatching { context.clientAuth.revoke("out:${envelope.senderId}") }
         context.invites.clearPending()
         context.invites.clearPairingLocal()
-        context.reportError(rejectMessage(payload.code, pending?.payload?.card?.displayName))
+        context.pairingEnded()
+        context.reportError(rejectMessage(payload.code, pending.payload.card.displayName))
     }
 
-    private fun rejectMessage(code: String, name: String?): String = when (code) {
-        "invite-expired" -> "That invite expired. Ask ${name ?: "the other person"} for a new link."
-        "invite-used" -> "That invite was already used. Ask ${name ?: "the other person"} for a new link."
+    private fun rejectMessage(code: String, name: String): String = when (code) {
+        "invite-expired" -> "That invite expired. Ask $name for a new link."
+        "invite-used" -> "That invite was already used. Ask $name for a new link."
         "unknown-invite" -> "The other device no longer knows that invite. Ask for a new link."
         else -> "The other device refused the pairing. Ask for a new link."
     }

@@ -16,8 +16,8 @@ android {
         applicationId = "app.veil"
         minSdk = 31
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = 8
+        versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -56,6 +56,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Lets transport tests run on the JVM, where android.util.Log has no implementation.
+        unitTests.isReturnDefaultValues = true
     }
 
     lint {

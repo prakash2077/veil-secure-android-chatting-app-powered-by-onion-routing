@@ -19,6 +19,14 @@ class ModelsTest {
     }
 
     @Test
+    fun `every pairing message is a supported envelope type`() {
+        val now = System.currentTimeMillis()
+        listOf(
+            Envelope.TYPE_PAIRING_REQUEST, Envelope.TYPE_PAIRING_ACCEPT, Envelope.TYPE_PAIRING_REJECT
+        ).forEach { assertTrue(it, envelope(now).copy(type = it, scope = "pairing").isValid(now)) }
+    }
+
+    @Test
     fun `emoji validation accepts emoji sequences and rejects text`() {
         listOf("😀", "❤️", "👍🏽", "👨‍👩‍👧‍👦").forEach { MediaRepository.validateEmoji(it) }
         listOf("hello", "\n", "").forEach {

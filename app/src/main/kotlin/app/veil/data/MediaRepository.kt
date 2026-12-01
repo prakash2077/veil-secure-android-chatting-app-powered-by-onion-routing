@@ -170,6 +170,12 @@ class MediaRepository(
         refresh()
     }
 
+    /** Removes every attachment of a conversation, including the encrypted files on disk. */
+    @Synchronized
+    fun deleteForConversation(conversationId: String) {
+        state.value.filter { it.conversationId == conversationId }.forEach { delete(it.id) }
+    }
+
     fun addReaction(messageId: String, senderId: String, emoji: String) {
         validateEmoji(emoji)
         database.write { db ->
@@ -234,10 +240,7 @@ class MediaRepository(
             var index = 0
             var remaining = record.size
             while (remaining > 0) {
-                val length = access.readInt()
-                require(length in 40..Limits.MEDIA_CHUNK_BYTES + 40)
-                val encrypted = ByteArray(length)
-                access.readFully(encrypted)
+                val encrypted = MediaCrypto.readStoredChunk(access, header, index)
                 val plaintext = MediaCrypto.decryptChunk(encrypted, key, record.id, index, digest)
                 check(plaintext.size == minOf(Limits.MEDIA_CHUNK_BYTES.toLong(), remaining).toInt())
                 actual.update(plaintext)
@@ -256,10 +259,7 @@ class MediaRepository(
             var index = 0
             var remaining = header.totalSize
             while (remaining > 0) {
-                val length = access.readInt()
-                require(length in 40..Limits.MEDIA_CHUNK_BYTES + 40)
-                val encrypted = ByteArray(length)
-                access.readFully(encrypted)
+                val encrypted = MediaCrypto.readStoredChunk(access, header, index)
                 val plaintext = MediaCrypto.decryptChunk(encrypted, opened.record.mediaKey, opened.record.id, index, header.digest)
                 output.write(plaintext)
                 remaining -= plaintext.size

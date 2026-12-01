@@ -18,7 +18,7 @@ Veil does not claim to protect against a fully compromised operating system, dev
 ### Network privacy
 
 - In-process Tor v3 onion service on every device.
-- Per-contact X25519 Tor client authorization.
+- Per-contact X25519 Tor client-authorization keys on the dialing side. The onion service does not yet enforce them (see residual risks).
 - Loopback-only SOCKS5 transport.
 - Fixed public onion port `37107` shared by all peers.
 - No cleartext fallback, public-IP connection path, DNS lookup, or central relay server.
@@ -43,7 +43,9 @@ Tor protects routing; it does not replace application-layer encryption.
 - Signal Protocol double ratchet for every peer connection.
 - Mandatory Kyber prekeys in addition to EC prekeys.
 - Persistent Signal identity, session, prekey, Kyber, and sender-key stores.
-- Unknown prekey attempts are rate-limited, and consumed unknown state is cleaned up.
+- Unknown prekey attempts are rate-limited, and state created by a rejected frame is cleaned up. A rejected frame never discards a session that already existed.
+- A sender id must hash from the identity key of the session that decrypted the frame, so a first-use session cannot be filed under someone else's id.
+- An incoming connection carries no outbound traffic, and replaces no other connection, until one of its frames has fully authenticated. A rejected frame closes only the socket that carried it.
 - Every signed envelope is verified before feature dispatch.
 - Timestamp skew, UUIDs, sender IDs, payload types, and payload-bound scopes are validated.
 
@@ -57,7 +59,7 @@ The database updates replay counters and message state transactionally. Outgoing
 
 - Group membership is bound to Signal identity keys and stable user IDs.
 - Known contacts must match their previously verified identity and signing key.
-- Sender-key distribution messages are sealed with HPKE and group/epoch/sender/recipient associated data.
+- Sender-key distribution messages are signed by the member's identity key and sealed with HPKE and group/epoch/sender/recipient associated data, so the relaying owner cannot substitute another member's key without that member's identity key.
 - Group messages carry an inner Ed25519 signature and sender-key signature.
 - Membership changes create a new epoch and fresh sender keys.
 - Leaving immediately removes local group state and purges sender keys.
@@ -78,6 +80,7 @@ The database updates replay counters and message state transactionally. Outgoing
 - SQLCipher database with a random 32-byte passphrase.
 - Android Keystore AES-256-GCM wrapping of the database passphrase.
 - Foreign keys and `secure_delete` enabled.
+- Removing a contact or leaving a group also deletes that conversation's encrypted media files.
 - Cloud backup and device transfer excluded for all app domains.
 - Screenshots blocked with `FLAG_SECURE`.
 - No analytics or advertising SDKs.
@@ -95,6 +98,7 @@ Identity, chats, reactions, and history persist until explicit deletion, Android
 
 ## Residual risks and accepted limitations
 
+0. **Onion service access is open.** No `authorized_clients` entries are written, so anyone who learns an onion address can connect to it. Application-layer authentication still applies, but connection slots and the unknown-prekey budget can be exhausted by such a peer.
 1. **Group owner visibility.** The owner relays and participates in group traffic, so it can read or censor content. Veil is not a blind group relay.
 2. **Local Tor credential removal.** Deleting this device's authorization file blocks this device but does not invalidate a copied credential on another device. Strong network revocation requires rotating the onion service.
 3. **Android background policy.** Doze, OEM battery management, restricted networks, and force-stop can delay or prevent delivery. The foreground service and wake lock reduce but cannot eliminate this.

@@ -59,6 +59,14 @@ class SignalSessionManager(
 
     fun hasSession(userId: String): Boolean = store.containsSession(address(userId))
 
+    /**
+     * True when the identity key behind [userId]'s session hashes to that id. A prekey message is
+     * trusted on first use under whatever address it claims, so the claim has to be checked.
+     */
+    fun identityMatches(userId: String): Boolean =
+        store.getIdentity(address(userId))
+            ?.let { app.veil.protocol.Encoding.userId(it.serialize()) == userId } == true
+
     private fun address(userId: String) = SignalProtocolAddress(userId, Limits.DEVICE_ID)
     private fun lock(userId: String) = locks.computeIfAbsent(userId) { Any() }
 }
